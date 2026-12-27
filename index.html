@@ -319,6 +319,7 @@
         <option value="lp_x">Launchpad X</option>
         <option value="pro_mk3">Launchpad Pro MK3</option>
         <option value="pro">Launchpad Pro</option>
+        <option value="lpd8_mk2">Akai LPD8 MK2</option>
         <option value="generic">Generic (Note/CC only)</option>
       </select></label>
     </div>
@@ -378,7 +379,8 @@ const SHAPES = {
   }
 };
 
-const LED_COLORS = [[0,'Off'],[1,'Dark grey'],[2,'Grey'],[3,'White'],[5,'Red'],[6,'Dim red'],[9,'Orange'],[13,'Yellow'],[21,'Green'],[22,'Dim green'],[37,'Light blue'],[45,'Blue'],[46,'Dim blue'],[53,'Pink'],[81,'Purple'],[90,'Cyan']];
+const LED_COLORS = [[0,'Off',0,0,0],[1,'Dark grey',24,24,24],[2,'Grey',64,64,64],[3,'White',127,127,127],[5,'Red',127,0,0],[6,'Dim red',48,0,0],[9,'Orange',127,48,0],[13,'Yellow',127,127,0],[21,'Green',0,127,0],[22,'Dim green',0,48,0],[37,'Light blue',0,96,127],[45,'Blue',0,0,127],[46,'Dim blue',0,0,48],[53,'Pink',127,20,96],[81,'Purple',80,0,127],[90,'Cyan',0,127,127]];
+const LED_COLOR_RGB = Object.fromEntries(LED_COLORS.map(([v,,r,g,b]) => [v, [r, g, b]]));
 
 const PRESETS = [
   ['Instant punch', {from:0,to:127,minLimit:0,maxLimit:127,invert:false,attackMs:10,holdMs:70,releaseMs:260,shape:'snap',mode:'momentary'}],
@@ -398,7 +400,7 @@ const defaultBinding = i => ({
   from: 0, to: 127, minLimit: 0, maxLimit: 127, invert: false,
   attackMs: 35, holdMs: 90, releaseMs: 420, shape: 'easeOut', mode: 'momentary',
   ledEnabled: true, inactiveColor: 1, activeColor: 21, ledMode: 'value',
-  glowColor: '#00ff66', glowMin: 4, glowMax: 100
+  glowColor: '#00ff66', glowMin: 4, glowMax: 100, ledPad: 0
 });
 
 const $ = id => document.getElementById(id);
@@ -412,6 +414,10 @@ const midiDot = $('midiDot'), bindingCountEl = $('bindingCount');
 const midiMsg3 = new Uint8Array(3);
 const sysexRgb12 = new Uint8Array([0xF0, 0x00, 0x20, 0x29, 0x02, 0x18, 0x0B, 0, 0, 0, 0, 0xF7]);
 const sysexRgb13 = new Uint8Array([0xF0, 0x00, 0x20, 0x29, 0x02, 0x0C, 0x03, 0x03, 0, 0, 0, 0, 0xF7]);
+// Akai LPD8 MK2 updates all 8 pads in one 56-byte SysEx frame: F0 47 7F 4C 06 00 30 [8 x (0,R,0,G,0,B)] F7
+const lpd8Frame = new Uint8Array(56);
+lpd8Frame.set([0xF0, 0x47, 0x7F, 0x4C, 0x06, 0x00, 0x30]);
+lpd8Frame[55] = 0xF7;
 const LP_SYSEX = {
   mk2:      { dev: 0x18, bits: 6 },
   pro:      { dev: 0x10, bits: 6 },
@@ -504,12 +510,29 @@ function resolveLedProtocol() {
   const pref = config.ledProtocol || 'auto';
   if (pref !== 'auto') return pref;
   const name = (ledOutput && ledOutput.name) || '';
+  if (/lpd8.*mk2|lpd8\s*2/i.test(name)) return 'lpd8_mk2';
   if (/launchpad.*pro.*mk3|lppro.*mk3/i.test(name)) return 'pro_mk3';
   if (/launchpad.*mini.*mk3|lpmini.*mk3/i.test(name)) return 'mk3_mini';
   if (/launchpad.*\bx\b|lpx/i.test(name)) return 'lp_x';
   if (/launchpad.*pro/i.test(name)) return 'pro';
   if (/launchpad/i.test(name)) return 'mk2';
   return 'generic';
+}
+
+function lpd8PadIndex(cfg, triggerOverride) {
+  if (cfg && cfg.ledPad >= 1 && cfg.ledPad <= 8) return cfg.ledPad - 1;
+  const t = triggerOverride || (cfg && cfg.trigger);
+  if (t && t.number >= 36 && t.number <= 43) return t.number - 36;
+  return -1;
+}
+
+function setLpd8Pad(padIdx, r, g, b, deferSend) {
+  if (padIdx < 0 || padIdx > 7) return false;
+  const off = 7 + padIdx * 6;
+  lpd8Frame[off] = 0; lpd8Frame[off + 1] = r & 0x7F;
+  lpd8Frame[off + 2] = 0; lpd8Frame[off + 3] = g & 0x7F;
+  lpd8Frame[off + 4] = 0; lpd8Frame[off + 5] = b & 0x7F;
+  return deferSend ? true : safeSend(ledOutput, lpd8Frame);
 }
 
 function sendSysExRgb(proto, ledNum, r, g, b) {
@@ -531,6 +554,10 @@ function clearLed(cfg, triggerOverride) {
   const t = triggerOverride || (cfg && cfg.trigger);
   if (!t || !ledOutput) return;
   const proto = resolveLedProtocol();
+  if (proto === 'lpd8_mk2') {
+    setLpd8Pad(lpd8PadIndex(cfg, t), 0, 0, 0, false);
+    return;
+  }
   if ((cfg.ledMode || 'value') === 'value' && LP_SYSEX[proto]) {
     sendSysExRgb(proto, t.number, 0, 0, 0);
     return;
@@ -564,18 +591,19 @@ function scheduleMeter(i) {
   if (!meterRaf && !document.hidden) meterRaf = requestAnimationFrame(flushMeters);
 }
 
-function sendLed(i, forceActive) {
+function sendLed(i, forceActive, deferBatch) {
   const cfg = config.lanes[i], s = states[i];
   if (!cfg || !s || !cfg.ledEnabled || !cfg.trigger || !ledOutput) return;
   const proto = resolveLedProtocol();
+  const isLpd8 = proto === 'lpd8_mk2';
   const spec = LP_SYSEX[proto];
-  if ((cfg.ledMode || 'value') === 'value' && spec) {
+  if ((cfg.ledMode || 'value') === 'value' && (spec || isLpd8)) {
     const val = s.value ?? effectiveValue(i, cfg.from);
     const lo = Math.min(cfg.minLimit ?? 0, cfg.maxLimit ?? 127);
     const hi = Math.max(cfg.minLimit ?? 0, cfg.maxLimit ?? 127);
     const t = hi === lo ? 1 : Math.max(0, Math.min(1, (val - lo) / (hi - lo)));
     const gmin = cfg.glowMin ?? 4, gmax = cfg.glowMax ?? 100;
-    const maxCh = spec.bits === 6 ? 63 : 127;
+    const maxCh = (spec && spec.bits === 6) ? 63 : 127;
     const scale = ((gmin + (gmax - gmin) * t) / 100) * (maxCh / 255);
     const rgb = getGlowRgb(cfg, s);
     const r = Math.max(0, Math.min(maxCh, Math.round(rgb[0] * scale)));
@@ -584,13 +612,19 @@ function sendLed(i, forceActive) {
     const key = (r << 14) | (g << 7) | b;
     if (s.ledKey === key) return;
     s.ledKey = key;
-    sendSysExRgb(proto, cfg.trigger.number, r, g, b);
+    if (isLpd8) setLpd8Pad(lpd8PadIndex(cfg), r, g, b, deferBatch);
+    else sendSysExRgb(proto, cfg.trigger.number, r, g, b);
     return;
   }
   const active = forceActive !== undefined ? forceActive : (cfg.mode === 'toggle' ? s.toggled : cfg.mode === 'hold' ? s.held : s.active);
   const color = clamp127(active ? (cfg.activeColor ?? 21) : (cfg.inactiveColor ?? 1));
   if (s.ledKey === color) return;
   s.ledKey = color;
+  if (isLpd8) {
+    const rgb = LED_COLOR_RGB[color] || (active ? [0, 127, 0] : [24, 24, 24]);
+    setLpd8Pad(lpd8PadIndex(cfg), rgb[0], rgb[1], rgb[2], deferBatch);
+    return;
+  }
   midiMsg3[0] = (cfg.trigger.type === 'note' ? 0x90 : 0xB0) + cfg.trigger.channel;
   midiMsg3[1] = cfg.trigger.number;
   midiMsg3[2] = color;
@@ -615,10 +649,13 @@ function sendCC(i, rawValue) {
 }
 
 function repaintLeds() {
+  const isLpd8 = resolveLedProtocol() === 'lpd8_mk2';
+  if (isLpd8) lpd8Frame.fill(0, 7, 55);
   for (let i = 0; i < states.length; i++) {
     states[i].ledKey = -1;
-    sendLed(i);
+    sendLed(i, undefined, isLpd8);
   }
+  if (isLpd8 && ledOutput) safeSend(ledOutput, lpd8Frame);
 }
 
 function tickAnimations(now) {
@@ -872,6 +909,7 @@ function renderEditor() {
         <label>Glow max % <input data-key="glowMax" type="number" min="0" max="100" value="${cfg.glowMax ?? 100}"></label>
         <label>Inactive colour <select data-key="inactiveColor">${LED_COLORS.map(([v,n]) => `<option value="${v}"${v === (cfg.inactiveColor ?? 1) ? ' selected' : ''}>${n} (${v})</option>`).join('')}</select></label>
         <label>On colour <select data-key="activeColor">${LED_COLORS.map(([v,n]) => `<option value="${v}"${v === (cfg.activeColor ?? 21) ? ' selected' : ''}>${n} (${v})</option>`).join('')}</select></label>
+        <label>LPD8 pad <select data-key="ledPad"><option value="0"${!(cfg.ledPad >= 1 && cfg.ledPad <= 8) ? ' selected' : ''}>Auto (36–43)</option>${[1,2,3,4,5,6,7,8].map(n => `<option value="${n}"${cfg.ledPad === n ? ' selected' : ''}>Pad ${n}</option>`).join('')}</select></label>
       </div>
     </details>`;
   drawCurve();
@@ -959,6 +997,10 @@ editorEl.addEventListener('change', e => {
     if (!cfg.ledEnabled) clearLed(cfg);
   }
   else if (key === 'inactiveColor' || key === 'activeColor') cfg[key] = clamp127(el.value);
+  else if (key === 'ledPad') {
+    clearLed(cfg);
+    cfg.ledPad = Math.max(0, Math.min(8, Number(el.value) || 0));
+  }
   else if (key === 'glowMin' || key === 'glowMax') cfg[key] = Math.max(0, Math.min(100, Number(el.value) || 0));
   else if (key === 'attackMs' || key === 'holdMs' || key === 'releaseMs') cfg[key] = Math.max(0, Number(el.value) || 0);
   else cfg[key] = el.value;
@@ -990,10 +1032,10 @@ function fillPorts() {
   ledOutputSelect.innerHTML = opts(outputs);
   const pout = outputs.find(p => p.name === config.outputName) || outputs.find(p => /iac/i.test(p.name || '')) || outputs[0] || null;
   const pin = inputs.find(p => p.name === config.inputName)
-    || inputs.find(p => /launchpad/i.test(p.name || ''))
+    || inputs.find(p => /launchpad|lpd8/i.test(p.name || ''))
     || inputs.find(p => !pout || p.name !== pout.name)
     || inputs[0] || null;
-  const pled = outputs.find(p => p.name === config.ledOutputName) || outputs.find(p => /launchpad/i.test(p.name || '')) || outputs[0] || null;
+  const pled = outputs.find(p => p.name === config.ledOutputName) || outputs.find(p => /launchpad|lpd8/i.test(p.name || '')) || outputs[0] || null;
   inputSelect.value = pin ? pin.id : '';
   outputSelect.value = pout ? pout.id : '';
   ledOutputSelect.value = pled ? pled.id : '';
