@@ -30,7 +30,6 @@
 </head>
 <body>
 <h1>MIDI Punch</h1>
-<p>Button in, curved fader/knob movement out. Built for VJDeck automations that do not support curves: learn a pad, send a shaped CC through IAC, let VJDeck learn that CC.</p>
 <div class="row">
   <button id="connect">Connect MIDI</button>
   <label>Input <select id="inputSelect"></select></label>
@@ -44,8 +43,7 @@
   <button id="exportConfig">Export config JSON</button>
   <label>Import config <input type="file" id="importConfig" accept="application/json,.json"></label>
   <span class="muted" id="bindingCount"></span>
-  <span class="muted">Config saves automatically in this browser.</span>
-</div>
+  </div>
 <div class="gridwrap" id="bindingGrid"></div>
 <canvas id="curve" width="720" height="200"></canvas>
 <p class="muted" id="curveLabel"></p>
@@ -62,7 +60,7 @@ const SHAPES = {
   snap:x=>x<.12?x/.12:1,
   bounce:x=>{const n=7.5625,d=2.75;if(x<1/d)return n*x*x;if(x<2/d)return n*(x-=1.5/d)*x+.75;if(x<2.5/d)return n*(x-=2.25/d)*x+.9375;return n*(x-=2.625/d)*x+.984375;}
 };
-const defaultBinding = i => ({name:`Punch ${i+1}`,trigger:null,outChannel:0,outCC:20+i,from:0,to:127,minLimit:0,maxLimit:127,invert:false,attackMs:35,holdMs:90,releaseMs:420,shape:'easeOut',mode:'momentary',ledEnabled:true,inactiveColor:1,activeColor:21});
+const defaultBinding = i => ({name:`Punch ${i+1}`,trigger:null,outChannel:0,outCC:20+i,from:0,to:127,minLimit:0,maxLimit:127,invert:false,attackMs:35,holdMs:90,releaseMs:420,shape:'easeOut',mode:'momentary',ledEnabled:true,inactiveColor:1,activeColor:21,ledMode:'value',glowColor:'#00ff66',glowMin:4,glowMax:100});
 let config = {lanes:[],inputName:'',outputName:'',ledOutputName:''};
 let access=null,input=null,output=null,ledOutput=null,learnIndex=null,selectedIndex=0;
 const animations=new Map(), stateByIndex=new Map();
@@ -99,12 +97,28 @@ function clamp127(v){return Math.max(0,Math.min(127,Math.round(Number(v)||0)));}
 function triggerLabel(t){return t?`${t.type==='note'?'Note':'CC'} ${t.number} ch ${t.channel+1}`:'not learned';}
 function ensureSelection(){selectedIndex=config.lanes.length?Math.max(0,Math.min(selectedIndex,config.lanes.length-1)):-1;}
 function effectiveValue(i,value){const cfg=config.lanes[i],lo=Math.min(cfg.minLimit??0,cfg.maxLimit??127),hi=Math.max(cfg.minLimit??0,cfg.maxLimit??127);let v=clamp127(value);if(cfg.invert)v=127-v;return Math.max(lo,Math.min(hi,v));}
-function sendCC(i,value){const v=effectiveValue(i,value),s=stateByIndex.get(i)||{};if(s.value===v)return;s.value=v;stateByIndex.set(i,s);updateMeter(i,v);if(output)output.send([0xB0+config.lanes[i].outChannel,config.lanes[i].outCC,v]);}
+function sendCC(i,value){const v=effectiveValue(i,value),s=stateByIndex.get(i)||{};if(s.value===v)return;s.value=v;stateByIndex.set(i,s);updateMeter(i,v);sendLed(i);if(output)output.send([0xB0+config.lanes[i].outChannel,config.lanes[i].outCC,v]);}
 function cancelAnimation(i){const id=animations.get(i);if(id)cancelAnimationFrame(id);animations.delete(i);}
 function animateValue(i,startValue,endValue,durationMs,shapeName,done){cancelAnimation(i);const shape=SHAPES[shapeName]||SHAPES.linear,start=performance.now();const tick=now=>{const x=durationMs<=0?1:Math.min(1,(now-start)/durationMs);sendCC(i,startValue+(endValue-startValue)*shape(x));if(x<1)animations.set(i,requestAnimationFrame(tick));else{animations.delete(i);if(done)done();}};animations.set(i,requestAnimationFrame(tick));}
 function isActive(i){const cfg=config.lanes[i],s=stateByIndex.get(i)||{};return cfg.mode==='toggle'?!!s.toggled:cfg.mode==='hold'?!!s.held:!!s.active;}
-function sendLed(i,forceActive){const cfg=config.lanes[i];if(!cfg||!cfg.ledEnabled||!cfg.trigger||!ledOutput)return;const active=forceActive!==undefined?forceActive:isActive(i),color=clamp127(active?(cfg.activeColor??21):(cfg.inactiveColor??1));if(cfg.trigger.type==='note')ledOutput.send([0x90+cfg.trigger.channel,cfg.trigger.number,color]);else ledOutput.send([0xB0+cfg.trigger.channel,cfg.trigger.number,color]);}
-function repaintLeds(){config.lanes.forEach((_,i)=>sendLed(i));}
+function hexRgb(hex){const m=/^#?([0-9a-f]{6})$/i.exec(hex||'');if(!m)return[0,255,102];const n=parseInt(m[1],16);return[(n>>16)&255,(n>>8)&255,n&255];}
+function sendLed(i,forceActive){
+  const cfg=config.lanes[i];if(!cfg||!cfg.ledEnabled||!cfg.trigger||!ledOutput)return;
+  if((cfg.ledMode||'value')==='value'){
+    const s=stateByIndex.get(i)||{},value=s.value??effectiveValue(i,cfg.from);
+    const lo=Math.min(cfg.minLimit??0,cfg.maxLimit??127),hi=Math.max(cfg.minLimit??0,cfg.maxLimit??127);
+    const t=hi===lo?1:Math.max(0,Math.min(1,(value-lo)/(hi-lo)));
+    const brightness=((cfg.glowMin??4)+((cfg.glowMax??100)-(cfg.glowMin??4))*t)/100;
+    const rgb=hexRgb(cfg.glowColor).map(c=>Math.max(0,Math.min(63,Math.round(c/255*63*brightness))));
+    const key=rgb.join(',');
+    if(s.ledKey===key)return;s.ledKey=key;stateByIndex.set(i,s);
+    ledOutput.send([0xF0,0x00,0x20,0x29,0x02,0x18,0x0B,cfg.trigger.number,...rgb,0xF7]);
+    return;
+  }
+  const active=forceActive!==undefined?forceActive:isActive(i),color=clamp127(active?(cfg.activeColor??21):(cfg.inactiveColor??1));
+  if(cfg.trigger.type==='note')ledOutput.send([0x90+cfg.trigger.channel,cfg.trigger.number,color]);else ledOutput.send([0xB0+cfg.trigger.channel,cfg.trigger.number,color]);
+}
+function repaintLeds(){config.lanes.forEach((_,i)=>{const s=stateByIndex.get(i);if(s){delete s.ledKey;stateByIndex.set(i,s);}sendLed(i);});}
 function setActive(i,active){const s=stateByIndex.get(i)||{};s.active=active;stateByIndex.set(i,s);sendLed(i,active);}
 function punch(i){const cfg=config.lanes[i],s=stateByIndex.get(i)||{};if(cfg.mode==='toggle'){s.toggled=!s.toggled;s.active=s.toggled;stateByIndex.set(i,s);sendLed(i,s.toggled);animateValue(i,s.value??cfg.from,s.toggled?cfg.to:cfg.from,s.toggled?cfg.attackMs:cfg.releaseMs,cfg.shape);return;}if(cfg.mode==='hold'){s.held=true;s.active=true;stateByIndex.set(i,s);sendLed(i,true);animateValue(i,s.value??cfg.from,cfg.to,cfg.attackMs,cfg.shape);return;}setActive(i,true);animateValue(i,cfg.from,cfg.to,cfg.attackMs,cfg.shape,()=>setTimeout(()=>animateValue(i,cfg.to,cfg.from,cfg.releaseMs,cfg.shape,()=>setActive(i,false)),cfg.holdMs));}
 function release(i){const cfg=config.lanes[i],s=stateByIndex.get(i)||{};if(cfg.mode!=='hold'||!s.held)return;s.held=false;s.active=false;stateByIndex.set(i,s);sendLed(i,false);animateValue(i,s.value??cfg.to,cfg.from,cfg.releaseMs,cfg.shape);}
@@ -161,6 +175,10 @@ function render(){
       <label>MIDI light <input data-key="ledEnabled" type="checkbox" ${cfg.ledEnabled?'checked':''}></label>
       <label>Inactive colour <select data-key="inactiveColor">${LED_COLORS.map(([v,n])=>`<option value="${v}" ${v===(cfg.inactiveColor??1)?'selected':''}>${n} (${v})</option>`).join('')}</select></label>
       <label>On colour <select data-key="activeColor">${LED_COLORS.map(([v,n])=>`<option value="${v}" ${v===(cfg.activeColor??21)?'selected':''}>${n} (${v})</option>`).join('')}</select></label>
+      <label>LED mode <select data-key="ledMode"><option value="value" ${(cfg.ledMode||'value')==='value'?'selected':''}>Glow with CC value</option><option value="static" ${cfg.ledMode==='static'?'selected':''}>Inactive / on colours</option></select></label>
+      <label>Glow colour <input data-key="glowColor" type="color" value="${cfg.glowColor||'#00ff66'}"></label>
+      <label>Glow at min % <input data-key="glowMin" type="number" min="0" max="100" value="${cfg.glowMin??4}"></label>
+      <label>Glow at max % <input data-key="glowMax" type="number" min="0" max="100" value="${cfg.glowMax??100}"></label>
     </div>`;
   $('editor').querySelectorAll('[data-editor-action]').forEach(btn=>{
     btn.onclick=()=>{
@@ -181,9 +199,10 @@ function render(){
     else if(key==='toggleMode')cfg.mode=el.checked?'toggle':'momentary';
     else if(key==='ledEnabled')cfg.ledEnabled=el.checked;
     else if(['inactiveColor','activeColor'].includes(key))cfg[key]=clamp127(el.value);
+    else if(['glowMin','glowMax'].includes(key))cfg[key]=Math.max(0,Math.min(100,Number(el.value)||0));
     else if(['attackMs','holdMs','releaseMs'].includes(key))cfg[key]=Math.max(0,Number(el.value)||0);
     else cfg[key]=el.value;
-    saveConfig();render();sendLed(selectedIndex);
+    const st=stateByIndex.get(selectedIndex);if(st){delete st.ledKey;stateByIndex.set(selectedIndex,st);}saveConfig();render();sendLed(selectedIndex);
   });
   drawCurve();
 }
