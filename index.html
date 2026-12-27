@@ -35,6 +35,8 @@
   <button id="connect">Connect MIDI</button>
   <label>Input <select id="inputSelect"></select></label>
   <label>Output <select id="outputSelect"></select></label>
+  <label>LED output <select id="ledOutputSelect"></select></label>
+  <button id="repaintLeds">Repaint LEDs</button>
   <span id="status">Not connected. Use Helium/Chromium over HTTPS or localhost.</span>
 </div>
 <div class="row">
@@ -60,12 +62,13 @@ const SHAPES = {
   snap:x=>x<.12?x/.12:1,
   bounce:x=>{const n=7.5625,d=2.75;if(x<1/d)return n*x*x;if(x<2/d)return n*(x-=1.5/d)*x+.75;if(x<2.5/d)return n*(x-=2.25/d)*x+.9375;return n*(x-=2.625/d)*x+.984375;}
 };
-const defaultBinding = i => ({name:`Punch ${i+1}`,trigger:null,outChannel:0,outCC:20+i,from:0,to:127,minLimit:0,maxLimit:127,invert:false,attackMs:35,holdMs:90,releaseMs:420,shape:'easeOut',mode:'momentary'});
-let config = {lanes:[],inputName:'',outputName:''};
-let access=null,input=null,output=null,learnIndex=null,selectedIndex=0;
+const defaultBinding = i => ({name:`Punch ${i+1}`,trigger:null,outChannel:0,outCC:20+i,from:0,to:127,minLimit:0,maxLimit:127,invert:false,attackMs:35,holdMs:90,releaseMs:420,shape:'easeOut',mode:'momentary',ledEnabled:true,inactiveColor:1,activeColor:21});
+let config = {lanes:[],inputName:'',outputName:'',ledOutputName:''};
+let access=null,input=null,output=null,ledOutput=null,learnIndex=null,selectedIndex=0;
 const animations=new Map(), stateByIndex=new Map();
 const $=id=>document.getElementById(id);
-const statusEl=$('status'), inputSelect=$('inputSelect'), outputSelect=$('outputSelect');
+const statusEl=$('status'), inputSelect=$('inputSelect'), outputSelect=$('outputSelect'), ledOutputSelect=$('ledOutputSelect');
+const LED_COLORS=[[0,'Off'],[1,'Dark grey'],[2,'Grey'],[3,'White'],[5,'Red'],[6,'Dim red'],[9,'Orange'],[13,'Yellow'],[21,'Green'],[22,'Dim green'],[37,'Light blue'],[45,'Blue'],[46,'Dim blue'],[53,'Pink'],[81,'Purple'],[90,'Cyan']];
 
 
 const PRESETS = [
@@ -99,8 +102,12 @@ function effectiveValue(i,value){const cfg=config.lanes[i],lo=Math.min(cfg.minLi
 function sendCC(i,value){const v=effectiveValue(i,value),s=stateByIndex.get(i)||{};if(s.value===v)return;s.value=v;stateByIndex.set(i,s);updateMeter(i,v);if(output)output.send([0xB0+config.lanes[i].outChannel,config.lanes[i].outCC,v]);}
 function cancelAnimation(i){const id=animations.get(i);if(id)cancelAnimationFrame(id);animations.delete(i);}
 function animateValue(i,startValue,endValue,durationMs,shapeName,done){cancelAnimation(i);const shape=SHAPES[shapeName]||SHAPES.linear,start=performance.now();const tick=now=>{const x=durationMs<=0?1:Math.min(1,(now-start)/durationMs);sendCC(i,startValue+(endValue-startValue)*shape(x));if(x<1)animations.set(i,requestAnimationFrame(tick));else{animations.delete(i);if(done)done();}};animations.set(i,requestAnimationFrame(tick));}
-function punch(i){const cfg=config.lanes[i],s=stateByIndex.get(i)||{};if(cfg.mode==='toggle'){s.toggled=!s.toggled;stateByIndex.set(i,s);animateValue(i,s.value??cfg.from,s.toggled?cfg.to:cfg.from,s.toggled?cfg.attackMs:cfg.releaseMs,cfg.shape);return;}if(cfg.mode==='hold'){s.held=true;stateByIndex.set(i,s);animateValue(i,s.value??cfg.from,cfg.to,cfg.attackMs,cfg.shape);return;}animateValue(i,cfg.from,cfg.to,cfg.attackMs,cfg.shape,()=>setTimeout(()=>animateValue(i,cfg.to,cfg.from,cfg.releaseMs,cfg.shape),cfg.holdMs));}
-function release(i){const cfg=config.lanes[i],s=stateByIndex.get(i)||{};if(cfg.mode!=='hold'||!s.held)return;s.held=false;stateByIndex.set(i,s);animateValue(i,s.value??cfg.to,cfg.from,cfg.releaseMs,cfg.shape);}
+function isActive(i){const cfg=config.lanes[i],s=stateByIndex.get(i)||{};return cfg.mode==='toggle'?!!s.toggled:cfg.mode==='hold'?!!s.held:!!s.active;}
+function sendLed(i,forceActive){const cfg=config.lanes[i];if(!cfg||!cfg.ledEnabled||!cfg.trigger||!ledOutput)return;const active=forceActive!==undefined?forceActive:isActive(i),color=clamp127(active?(cfg.activeColor??21):(cfg.inactiveColor??1));if(cfg.trigger.type==='note')ledOutput.send([0x90+cfg.trigger.channel,cfg.trigger.number,color]);else ledOutput.send([0xB0+cfg.trigger.channel,cfg.trigger.number,color]);}
+function repaintLeds(){config.lanes.forEach((_,i)=>sendLed(i));}
+function setActive(i,active){const s=stateByIndex.get(i)||{};s.active=active;stateByIndex.set(i,s);sendLed(i,active);}
+function punch(i){const cfg=config.lanes[i],s=stateByIndex.get(i)||{};if(cfg.mode==='toggle'){s.toggled=!s.toggled;s.active=s.toggled;stateByIndex.set(i,s);sendLed(i,s.toggled);animateValue(i,s.value??cfg.from,s.toggled?cfg.to:cfg.from,s.toggled?cfg.attackMs:cfg.releaseMs,cfg.shape);return;}if(cfg.mode==='hold'){s.held=true;s.active=true;stateByIndex.set(i,s);sendLed(i,true);animateValue(i,s.value??cfg.from,cfg.to,cfg.attackMs,cfg.shape);return;}setActive(i,true);animateValue(i,cfg.from,cfg.to,cfg.attackMs,cfg.shape,()=>setTimeout(()=>animateValue(i,cfg.to,cfg.from,cfg.releaseMs,cfg.shape,()=>setActive(i,false)),cfg.holdMs));}
+function release(i){const cfg=config.lanes[i],s=stateByIndex.get(i)||{};if(cfg.mode!=='hold'||!s.held)return;s.held=false;s.active=false;stateByIndex.set(i,s);sendLed(i,false);animateValue(i,s.value??cfg.to,cfg.from,cfg.releaseMs,cfg.shape);}
 function updateMeter(i,v){const ring=$(`ring-${i}`),t=$(`value-${i}`);if(ring)ring.style.background=`conic-gradient(from 225deg,#6cf ${v/127*270}deg,#333 ${v/127*270}deg 270deg,transparent 270deg)`;if(t)t.textContent=String(v);}
 function drawCurve(){ensureSelection();const ctx0=$('curve').getContext('2d');if(selectedIndex<0){ctx0.clearRect(0,0,$('curve').width,$('curve').height);$('curveLabel').textContent='No bindings yet. Add one, then right-click its circle to edit.';return;}const cfg=config.lanes[selectedIndex],ctx=$('curve').getContext('2d'),w=$('curve').width,h=$('curve').height,pad=24,total=Math.max(1,cfg.attackMs+cfg.holdMs+cfg.releaseMs),shape=SHAPES[cfg.shape]||SHAPES.linear;ctx.clearRect(0,0,w,h);ctx.strokeStyle='#444';ctx.beginPath();ctx.moveTo(pad,pad);ctx.lineTo(pad,h-pad);ctx.lineTo(w-pad,h-pad);ctx.stroke();ctx.strokeStyle='#6cf';ctx.lineWidth=3;ctx.beginPath();for(let px=0;px<=w-pad*2;px++){const t=px/(w-pad*2)*total;let v;if(t<cfg.attackMs)v=cfg.from+(cfg.to-cfg.from)*shape(cfg.attackMs?t/cfg.attackMs:1);else if(t<cfg.attackMs+cfg.holdMs)v=cfg.to;else v=cfg.to+(cfg.from-cfg.to)*shape(cfg.releaseMs?(t-cfg.attackMs-cfg.holdMs)/cfg.releaseMs:1);const x=pad+px,y=h-pad-(effectiveValue(selectedIndex,v)/127)*(h-pad*2);px===0?ctx.moveTo(x,y):ctx.lineTo(x,y);}ctx.stroke();$('curveLabel').textContent=`${cfg.name}: ${triggerLabel(cfg.trigger)} → CC ${cfg.outCC} ch ${cfg.outChannel+1}, ${cfg.from} → ${cfg.to}${cfg.invert?' inverted':''}, hard limit ${cfg.minLimit??0}-${cfg.maxLimit??127}, ${cfg.attackMs}+${cfg.holdMs}+${cfg.releaseMs}ms, ${cfg.shape}, ${cfg.mode}.`;}
 function render(){
@@ -113,7 +120,7 @@ function render(){
     return `<div class="cell ${i===selectedIndex?'selected':''}" data-cell="${i}" title="Click executes. Right-click edits.">
       <div class="gauge"><div class="ring" id="ring-${i}" style="background:conic-gradient(from 225deg,#6cf ${v/127*270}deg,#333 ${v/127*270}deg 270deg,transparent 270deg)"></div><div class="hole">${inside}</div></div>
       <div class="name">${cfg.name}</div>
-      <div class="meta">${insideLabel}${cfg.trigger?` ch ${cfg.trigger.channel+1}`:''}<br>→ CC ${cfg.outCC} ch ${cfg.outChannel+1} · <span id="value-${i}">${s&&s.value!=null?v:'-'}</span><br>${cfg.shape} · ${cfg.mode}${cfg.invert?' · inv':''}</div>
+      <div class="meta">${insideLabel}${cfg.trigger?` ch ${cfg.trigger.channel+1}`:''}<br>→ CC ${cfg.outCC} ch ${cfg.outChannel+1} · <span id="value-${i}">${s&&s.value!=null?v:'-'}</span><br>${cfg.shape} · ${cfg.mode}${cfg.invert?' · inv':''}${cfg.ledEnabled?` · LED ${cfg.inactiveColor??1}→${cfg.activeColor??21}`:''}</div>
     </div>`;}).join(''):'<div class="empty">0 bindings. Hit Add binding to make the first circle.</div>';
   document.querySelectorAll('[data-cell]').forEach(cell=>{
     const i=Number(cell.dataset.cell);
@@ -150,6 +157,10 @@ function render(){
       <label>Release ms <input data-key="releaseMs" type="number" min="0" max="10000" step="5" value="${cfg.releaseMs}"></label>
       <label>Curve <select data-key="shape">${Object.keys(SHAPES).map(s=>`<option ${s===cfg.shape?'selected':''}>${s}</option>`).join('')}</select></label>
       <label>Mode <select data-key="mode">${['momentary','hold','toggle'].map(s=>`<option ${s===cfg.mode?'selected':''}>${s}</option>`).join('')}</select></label>
+      <label>Toggle <input data-key="toggleMode" type="checkbox" ${cfg.mode==='toggle'?'checked':''}></label>
+      <label>MIDI light <input data-key="ledEnabled" type="checkbox" ${cfg.ledEnabled?'checked':''}></label>
+      <label>Inactive colour <select data-key="inactiveColor">${LED_COLORS.map(([v,n])=>`<option value="${v}" ${v===(cfg.inactiveColor??1)?'selected':''}>${n} (${v})</option>`).join('')}</select></label>
+      <label>On colour <select data-key="activeColor">${LED_COLORS.map(([v,n])=>`<option value="${v}" ${v===(cfg.activeColor??21)?'selected':''}>${n} (${v})</option>`).join('')}</select></label>
     </div>`;
   $('editor').querySelectorAll('[data-editor-action]').forEach(btn=>{
     btn.onclick=()=>{
@@ -167,9 +178,12 @@ function render(){
     if(key==='outChannelDisplay')cfg.outChannel=Math.max(0,Math.min(15,Number(el.value)-1||0));
     else if(['outCC','from','to','minLimit','maxLimit'].includes(key))cfg[key]=clamp127(el.value);
     else if(key==='invert')cfg.invert=el.checked;
+    else if(key==='toggleMode')cfg.mode=el.checked?'toggle':'momentary';
+    else if(key==='ledEnabled')cfg.ledEnabled=el.checked;
+    else if(['inactiveColor','activeColor'].includes(key))cfg[key]=clamp127(el.value);
     else if(['attackMs','holdMs','releaseMs'].includes(key))cfg[key]=Math.max(0,Number(el.value)||0);
     else cfg[key]=el.value;
-    saveConfig();render();
+    saveConfig();render();sendLed(selectedIndex);
   });
   drawCurve();
 }
@@ -177,17 +191,21 @@ function fillPorts(){
   const inputs=access?[...access.inputs.values()]:[],outputs=access?[...access.outputs.values()]:[];
   inputSelect.innerHTML=inputs.map(p=>`<option value="${p.id}">${p.name||p.id}</option>`).join('');
   outputSelect.innerHTML=outputs.map(p=>`<option value="${p.id}">${p.name||p.id}</option>`).join('');
+  ledOutputSelect.innerHTML=outputs.map(p=>`<option value="${p.id}">${p.name||p.id}</option>`).join('');
   const pin=inputs.find(p=>p.name===config.inputName)||inputs.find(p=>/launchpad/i.test(p.name||''))||inputs[0];
   const pout=outputs.find(p=>p.name===config.outputName)||outputs.find(p=>/iac/i.test(p.name||''))||outputs[0];
-  if(pin)inputSelect.value=pin.id;if(pout)outputSelect.value=pout.id;bindPorts();
+  const pled=outputs.find(p=>p.name===config.ledOutputName)||outputs.find(p=>/launchpad/i.test(p.name||''))||outputs[0];
+  if(pin)inputSelect.value=pin.id;if(pout)outputSelect.value=pout.id;if(pled)ledOutputSelect.value=pled.id;bindPorts();
 }
 function bindPorts(){
   if(input)input.onmidimessage=null;
   input=access?access.inputs.get(inputSelect.value):null;
   output=access?access.outputs.get(outputSelect.value):null;
-  config.inputName=input?input.name||'':'';config.outputName=output?output.name||'':'';saveConfig();
+  ledOutput=access?access.outputs.get(ledOutputSelect.value):null;
+  config.inputName=input?input.name||'':'';config.outputName=output?output.name||'':'';config.ledOutputName=ledOutput?ledOutput.name||'':'';saveConfig();
   if(input)input.onmidimessage=onMidi;
-  statusEl.textContent=`Input: ${config.inputName||'none'} · Output: ${config.outputName||'none'}.${input&&output&&input.name===output.name?' Warning: same input/output port, feedback loop possible.':''}`;
+  statusEl.textContent=`Input: ${config.inputName||'none'} · Output: ${config.outputName||'none'} · LED: ${config.ledOutputName||'none'}.${input&&output&&input.name===output.name?' Warning: same input/output port, feedback loop possible.':''}`;
+  repaintLeds();
 }
 function onMidi(event){
   const [status,number,value]=event.data,nibble=status&0xF0,channel=status&0x0F;
@@ -196,11 +214,11 @@ function onMidi(event){
   else if(nibble===0x80||(nibble===0x90&&value===0)){type='note';released=true;}
   else if(nibble===0xB0){type='cc';pressed=value>=64;released=value<64;}
   else return;
-  if(learnIndex!==null&&pressed){config.lanes[learnIndex].trigger={type,channel,number};selectedIndex=learnIndex;statusEl.textContent=`${config.lanes[learnIndex].name} learned ${triggerLabel(config.lanes[learnIndex].trigger)}.`;learnIndex=null;saveConfig();render();return;}
+  if(learnIndex!==null&&pressed){config.lanes[learnIndex].trigger={type,channel,number};selectedIndex=learnIndex;statusEl.textContent=`${config.lanes[learnIndex].name} learned ${triggerLabel(config.lanes[learnIndex].trigger)}.`;learnIndex=null;saveConfig();render();sendLed(selectedIndex,false);return;}
   config.lanes.forEach((cfg,i)=>{const t=cfg.trigger;if(!t||t.type!==type||t.channel!==channel||t.number!==number)return;if(pressed)punch(i);if(released)release(i);});
 }
 $('addBinding').onclick=()=>{config.lanes.push(defaultBinding(config.lanes.length));selectedIndex=config.lanes.length-1;saveConfig();render();};
-inputSelect.onchange=bindPorts;outputSelect.onchange=bindPorts;
+inputSelect.onchange=bindPorts;outputSelect.onchange=bindPorts;ledOutputSelect.onchange=bindPorts;$('repaintLeds').onclick=repaintLeds;
 $('connect').onclick=async()=>{try{if(!navigator.requestMIDIAccess)throw new Error('Web MIDI unavailable in this browser/context.');access=await navigator.requestMIDIAccess({sysex:true});access.onstatechange=fillPorts;fillPorts();}catch(err){statusEl.textContent=`Connection failed: ${err.message}`;}};
 $('exportConfig').onclick=()=>{const blob=new Blob([JSON.stringify(config,null,2)],{type:'application/json'}),a=document.createElement('a');a.href=URL.createObjectURL(blob);a.download='midi-punch-config.json';a.click();URL.revokeObjectURL(a.href);};
 $('importConfig').onchange=async event=>{const file=event.target.files[0];if(!file)return;try{const p=JSON.parse(await file.text());if(!Array.isArray(p.lanes))throw new Error('No lanes array.');config={...config,...p,lanes:p.lanes.map((b,i)=>({...defaultBinding(i),...b}))};selectedIndex=config.lanes.length?0:-1;saveConfig();render();fillPorts();statusEl.textContent=`Imported ${config.lanes.length} binding(s).`;}catch(err){statusEl.textContent=`Import failed: ${err.message}`;}event.target.value='';};
