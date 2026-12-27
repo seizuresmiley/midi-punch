@@ -11,3 +11,4 @@ Single-file Web MIDI translator: button/note/CC trigger in, curved CC fader/knob
 Built because VJDeck automations do not support curves; MIDI Punch supplies the curve externally as CC movement.
 - Per-binding min/max hard limits and invert toggle
 - Preset curves apply to selected binding without changing trigger/output CC
+- Grid UI: bottom-cut circular gauges, note/CC number inside, click executes, right-click edits, starts at 0 bindings
