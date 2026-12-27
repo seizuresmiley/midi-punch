@@ -1,0 +1,196 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>MIDI Punch</title>
+<style>
+  body { font-family:system-ui,sans-serif; margin:20px; background:#111; color:#eee; }
+  button,input,select { font:inherit; }
+  .row { display:flex; gap:10px; align-items:center; flex-wrap:wrap; margin:10px 0; }
+  .muted { color:#aaa; }
+  table { width:100%; border-collapse:collapse; margin:12px 0; font-size:14px; }
+  th,td { border-bottom:1px solid #333; padding:6px 8px; text-align:left; vertical-align:middle; }
+  tr.binding { cursor:pointer; }
+  tr.binding:hover { background:#1c1c1c; }
+  tr.selected { background:#243447; }
+  .meter { width:90px; height:10px; background:#333; border-radius:5px; overflow:hidden; }
+  .fill { height:100%; width:0%; background:#6cf; }
+  .editor { border:1px solid #444; border-radius:10px; padding:14px; background:#181818; }
+  .grid { display:grid; grid-template-columns:repeat(auto-fit,minmax(150px,1fr)); gap:10px; }
+  label { display:block; color:#ccc; }
+  label input,label select { display:block; margin-top:4px; width:100%; box-sizing:border-box; }
+  canvas { background:#181818; border:1px solid #444; border-radius:10px; max-width:100%; }
+  .small { font-size:13px; padding:2px 7px; }
+</style>
+</head>
+<body>
+<h1>MIDI Punch</h1>
+<p>Button in, curved fader/knob movement out. Built for VJDeck automations that do not support curves: learn a pad, send a shaped CC through IAC, let VJDeck learn that CC.</p>
+<div class="row">
+  <button id="connect">Connect MIDI</button>
+  <label>Input <select id="inputSelect"></select></label>
+  <label>Output <select id="outputSelect"></select></label>
+  <span id="status">Not connected. Use Helium/Chromium over HTTPS or localhost.</span>
+</div>
+<div class="row">
+  <button id="addBinding">Add binding</button>
+  <button id="exportConfig">Export config JSON</button>
+  <label>Import config <input type="file" id="importConfig" accept="application/json,.json"></label>
+  <span class="muted" id="bindingCount"></span>
+  <span class="muted">Config saves automatically in this browser.</span>
+</div>
+<table>
+  <thead><tr><th>Name</th><th>Trigger</th><th>Output</th><th>Curve</th><th>Mode</th><th>Value</th><th></th></tr></thead>
+  <tbody id="bindingRows"></tbody>
+</table>
+<canvas id="curve" width="720" height="200"></canvas>
+<p class="muted" id="curveLabel"></p>
+<div class="row" id="presets"></div>
+<div class="editor" id="editor"></div>
+<script>
+const STORAGE_KEY = 'midiPunch.v1';
+const SHAPES = {
+  linear:x=>x,
+  easeOut:x=>1-Math.pow(1-x,3),
+  easeIn:x=>x*x*x,
+  easeInOut:x=>x<.5?4*x*x*x:1-Math.pow(-2*x+2,3)/2,
+  expo:x=>x===0?0:Math.pow(2,10*x-10),
+  snap:x=>x<.12?x/.12:1,
+  bounce:x=>{const n=7.5625,d=2.75;if(x<1/d)return n*x*x;if(x<2/d)return n*(x-=1.5/d)*x+.75;if(x<2.5/d)return n*(x-=2.25/d)*x+.9375;return n*(x-=2.625/d)*x+.984375;}
+};
+const defaultBinding = i => ({name:`Punch ${i+1}`,trigger:null,outChannel:0,outCC:20+i,from:0,to:127,minLimit:0,maxLimit:127,invert:false,attackMs:35,holdMs:90,releaseMs:420,shape:'easeOut',mode:'momentary'});
+let config = {lanes:[0,1,2,3].map(defaultBinding),inputName:'',outputName:''};
+let access=null,input=null,output=null,learnIndex=null,selectedIndex=0;
+const animations=new Map(), stateByIndex=new Map();
+const $=id=>document.getElementById(id);
+const statusEl=$('status'), inputSelect=$('inputSelect'), outputSelect=$('outputSelect');
+
+
+const PRESETS = [
+  ['Instant punch',{from:0,to:127,minLimit:0,maxLimit:127,invert:false,attackMs:10,holdMs:70,releaseMs:260,shape:'snap',mode:'momentary'}],
+  ['Soft punch',{from:0,to:110,minLimit:0,maxLimit:110,invert:false,attackMs:90,holdMs:120,releaseMs:520,shape:'easeOut',mode:'momentary'}],
+  ['Micro hit',{from:0,to:127,minLimit:0,maxLimit:127,invert:false,attackMs:5,holdMs:25,releaseMs:110,shape:'snap',mode:'momentary'}],
+  ['Slow swell',{from:0,to:127,minLimit:0,maxLimit:127,invert:false,attackMs:1400,holdMs:250,releaseMs:1800,shape:'easeInOut',mode:'momentary'}],
+  ['Duck down',{from:127,to:20,minLimit:20,maxLimit:127,invert:false,attackMs:45,holdMs:180,releaseMs:650,shape:'easeOut',mode:'momentary'}],
+  ['Inverse duck',{from:0,to:107,minLimit:0,maxLimit:107,invert:true,attackMs:45,holdMs:180,releaseMs:650,shape:'easeOut',mode:'momentary'}],
+  ['Bounce in',{from:0,to:127,minLimit:0,maxLimit:127,invert:false,attackMs:650,holdMs:80,releaseMs:500,shape:'bounce',mode:'momentary'}],
+  ['Snap hold',{from:0,to:127,minLimit:0,maxLimit:127,invert:false,attackMs:25,holdMs:0,releaseMs:180,shape:'snap',mode:'hold'}],
+  ['Long fade',{from:0,to:127,minLimit:0,maxLimit:127,invert:false,attackMs:2200,holdMs:0,releaseMs:2200,shape:'easeInOut',mode:'toggle'}],
+  ['Half punch',{from:0,to:127,minLimit:0,maxLimit:64,invert:false,attackMs:35,holdMs:90,releaseMs:420,shape:'easeOut',mode:'momentary'}]
+];
+function renderPresets(){
+  $('presets').innerHTML='<strong>Preset curves:</strong>'+PRESETS.map(([name],i)=>`<button class="small" data-preset="${i}">${name}</button>`).join('');
+  document.querySelectorAll('[data-preset]').forEach(btn=>btn.onclick=()=>{
+    const [name,preset]=PRESETS[Number(btn.dataset.preset)];
+    Object.assign(config.lanes[selectedIndex],JSON.parse(JSON.stringify(preset)));
+    saveConfig();render();
+    statusEl.textContent=`Applied preset ${name} to ${config.lanes[selectedIndex].name}. Trigger/output CC unchanged.`;
+  });
+}
+
+function loadConfig(){try{const p=JSON.parse(localStorage.getItem(STORAGE_KEY)||'null');if(p&&Array.isArray(p.lanes)){config={...config,...p,lanes:p.lanes.map((b,i)=>({...defaultBinding(i),...b}))};}}catch(_){}}
+function saveConfig(){localStorage.setItem(STORAGE_KEY,JSON.stringify(config));}
+function clamp127(v){return Math.max(0,Math.min(127,Math.round(Number(v)||0)));}
+function triggerLabel(t){return t?`${t.type==='note'?'Note':'CC'} ${t.number} ch ${t.channel+1}`:'not learned';}
+function ensureSelection(){if(!config.lanes.length)config.lanes.push(defaultBinding(0));selectedIndex=Math.max(0,Math.min(selectedIndex,config.lanes.length-1));}
+function effectiveValue(i,value){const cfg=config.lanes[i],lo=Math.min(cfg.minLimit??0,cfg.maxLimit??127),hi=Math.max(cfg.minLimit??0,cfg.maxLimit??127);let v=clamp127(value);if(cfg.invert)v=127-v;return Math.max(lo,Math.min(hi,v));}
+function sendCC(i,value){const v=effectiveValue(i,value),s=stateByIndex.get(i)||{};if(s.value===v)return;s.value=v;stateByIndex.set(i,s);updateMeter(i,v);if(output)output.send([0xB0+config.lanes[i].outChannel,config.lanes[i].outCC,v]);}
+function cancelAnimation(i){const id=animations.get(i);if(id)cancelAnimationFrame(id);animations.delete(i);}
+function animateValue(i,startValue,endValue,durationMs,shapeName,done){cancelAnimation(i);const shape=SHAPES[shapeName]||SHAPES.linear,start=performance.now();const tick=now=>{const x=durationMs<=0?1:Math.min(1,(now-start)/durationMs);sendCC(i,startValue+(endValue-startValue)*shape(x));if(x<1)animations.set(i,requestAnimationFrame(tick));else{animations.delete(i);if(done)done();}};animations.set(i,requestAnimationFrame(tick));}
+function punch(i){const cfg=config.lanes[i],s=stateByIndex.get(i)||{};if(cfg.mode==='toggle'){s.toggled=!s.toggled;stateByIndex.set(i,s);animateValue(i,s.value??cfg.from,s.toggled?cfg.to:cfg.from,s.toggled?cfg.attackMs:cfg.releaseMs,cfg.shape);return;}if(cfg.mode==='hold'){s.held=true;stateByIndex.set(i,s);animateValue(i,s.value??cfg.from,cfg.to,cfg.attackMs,cfg.shape);return;}animateValue(i,cfg.from,cfg.to,cfg.attackMs,cfg.shape,()=>setTimeout(()=>animateValue(i,cfg.to,cfg.from,cfg.releaseMs,cfg.shape),cfg.holdMs));}
+function release(i){const cfg=config.lanes[i],s=stateByIndex.get(i)||{};if(cfg.mode!=='hold'||!s.held)return;s.held=false;stateByIndex.set(i,s);animateValue(i,s.value??cfg.to,cfg.from,cfg.releaseMs,cfg.shape);}
+function updateMeter(i,v){const f=$(`fill-${i}`),t=$(`value-${i}`);if(f)f.style.width=`${v/127*100}%`;if(t)t.textContent=String(v);}
+function drawCurve(){ensureSelection();const cfg=config.lanes[selectedIndex],ctx=$('curve').getContext('2d'),w=$('curve').width,h=$('curve').height,pad=24,total=Math.max(1,cfg.attackMs+cfg.holdMs+cfg.releaseMs),shape=SHAPES[cfg.shape]||SHAPES.linear;ctx.clearRect(0,0,w,h);ctx.strokeStyle='#444';ctx.beginPath();ctx.moveTo(pad,pad);ctx.lineTo(pad,h-pad);ctx.lineTo(w-pad,h-pad);ctx.stroke();ctx.strokeStyle='#6cf';ctx.lineWidth=3;ctx.beginPath();for(let px=0;px<=w-pad*2;px++){const t=px/(w-pad*2)*total;let v;if(t<cfg.attackMs)v=cfg.from+(cfg.to-cfg.from)*shape(cfg.attackMs?t/cfg.attackMs:1);else if(t<cfg.attackMs+cfg.holdMs)v=cfg.to;else v=cfg.to+(cfg.from-cfg.to)*shape(cfg.releaseMs?(t-cfg.attackMs-cfg.holdMs)/cfg.releaseMs:1);const x=pad+px,y=h-pad-(effectiveValue(selectedIndex,v)/127)*(h-pad*2);px===0?ctx.moveTo(x,y):ctx.lineTo(x,y);}ctx.stroke();$('curveLabel').textContent=`${cfg.name}: ${triggerLabel(cfg.trigger)} → CC ${cfg.outCC} ch ${cfg.outChannel+1}, ${cfg.from} → ${cfg.to}${cfg.invert?' inverted':''}, hard limit ${cfg.minLimit??0}-${cfg.maxLimit??127}, ${cfg.attackMs}+${cfg.holdMs}+${cfg.releaseMs}ms, ${cfg.shape}, ${cfg.mode}.`;}
+function render(){
+  ensureSelection();
+  $('bindingCount').textContent=`${config.lanes.length} binding${config.lanes.length===1?'':'s'}`;
+  $('bindingRows').innerHTML=config.lanes.map((cfg,i)=>`
+    <tr class="binding ${i===selectedIndex?'selected':''}" data-row="${i}">
+      <td>${cfg.name}</td><td>${triggerLabel(cfg.trigger)}</td><td>CC ${cfg.outCC} ch ${cfg.outChannel+1}</td>
+      <td>${cfg.from}→${cfg.to}${cfg.invert?' inv':''} · lim ${cfg.minLimit??0}-${cfg.maxLimit??127} · ${cfg.attackMs}/${cfg.holdMs}/${cfg.releaseMs}ms · ${cfg.shape}</td><td>${cfg.mode}</td>
+      <td><div class="meter"><div class="fill" id="fill-${i}"></div></div><span class="muted" id="value-${i}">-</span></td>
+      <td>
+        <button class="small" data-action="learn" data-i="${i}">${learnIndex===i?'Listening…':'Learn'}</button>
+        <button class="small" data-action="test" data-i="${i}">Test</button>
+        <button class="small" data-action="duplicate" data-i="${i}">Duplicate</button>
+        <button class="small" data-action="delete" data-i="${i}">Delete</button>
+      </td>
+    </tr>`).join('');
+  document.querySelectorAll('tr.binding').forEach(row=>row.onclick=e=>{if(e.target.tagName!=='BUTTON'){selectedIndex=Number(row.dataset.row);render();}});
+  document.querySelectorAll('[data-action]').forEach(btn=>{
+    btn.onclick=()=>{
+      const i=Number(btn.dataset.i);selectedIndex=i;
+      if(btn.dataset.action==='learn'){learnIndex=learnIndex===i?null:i;statusEl.textContent=learnIndex===null?'Learn cancelled.':`Press the button for ${config.lanes[i].name}.`;}
+      if(btn.dataset.action==='test')punch(i);
+      if(btn.dataset.action==='duplicate'){const copy=JSON.parse(JSON.stringify(config.lanes[i]));copy.name=`${copy.name} copy`;copy.outCC=clamp127(copy.outCC+1);config.lanes.splice(i+1,0,copy);selectedIndex=i+1;saveConfig();}
+      if(btn.dataset.action==='delete'){if(config.lanes.length===1){statusEl.textContent='Keep at least one binding.';}else{cancelAnimation(i);config.lanes.splice(i,1);selectedIndex=Math.min(i,config.lanes.length-1);saveConfig();}}
+      render();
+    };
+    if(btn.dataset.action==='test')btn.onmouseup=()=>release(Number(btn.dataset.i));
+  });
+  const cfg=config.lanes[selectedIndex];
+  $('editor').innerHTML=`
+    <h2>Edit ${cfg.name}</h2>
+    <div class="grid">
+      <label>Name <input data-key="name" value="${cfg.name}"></label>
+      <label>Output channel <input data-key="outChannelDisplay" type="number" min="1" max="16" value="${cfg.outChannel+1}"></label>
+      <label>Output CC <input data-key="outCC" type="number" min="0" max="127" value="${cfg.outCC}"></label>
+      <label>From <input data-key="from" type="number" min="0" max="127" value="${cfg.from}"></label>
+      <label>To <input data-key="to" type="number" min="0" max="127" value="${cfg.to}"></label>
+      <label>Min limit <input data-key="minLimit" type="number" min="0" max="127" value="${cfg.minLimit??0}"></label>
+      <label>Max limit <input data-key="maxLimit" type="number" min="0" max="127" value="${cfg.maxLimit??127}"></label>
+      <label>Invert <input data-key="invert" type="checkbox" ${cfg.invert?'checked':''}></label>
+      <label>Attack ms <input data-key="attackMs" type="number" min="0" max="5000" step="5" value="${cfg.attackMs}"></label>
+      <label>Hold ms <input data-key="holdMs" type="number" min="0" max="5000" step="5" value="${cfg.holdMs}"></label>
+      <label>Release ms <input data-key="releaseMs" type="number" min="0" max="10000" step="5" value="${cfg.releaseMs}"></label>
+      <label>Curve <select data-key="shape">${Object.keys(SHAPES).map(s=>`<option ${s===cfg.shape?'selected':''}>${s}</option>`).join('')}</select></label>
+      <label>Mode <select data-key="mode">${['momentary','hold','toggle'].map(s=>`<option ${s===cfg.mode?'selected':''}>${s}</option>`).join('')}</select></label>
+    </div>`;
+  $('editor').querySelectorAll('input,select').forEach(el=>el.onchange=()=>{
+    const key=el.dataset.key;
+    if(key==='outChannelDisplay')cfg.outChannel=Math.max(0,Math.min(15,Number(el.value)-1||0));
+    else if(['outCC','from','to','minLimit','maxLimit'].includes(key))cfg[key]=clamp127(el.value);
+    else if(key==='invert')cfg.invert=el.checked;
+    else if(['attackMs','holdMs','releaseMs'].includes(key))cfg[key]=Math.max(0,Number(el.value)||0);
+    else cfg[key]=el.value;
+    saveConfig();render();
+  });
+  config.lanes.forEach((_,i)=>{const s=stateByIndex.get(i);if(s&&s.value!=null)updateMeter(i,s.value);});
+  drawCurve();
+}
+function fillPorts(){
+  const inputs=access?[...access.inputs.values()]:[],outputs=access?[...access.outputs.values()]:[];
+  inputSelect.innerHTML=inputs.map(p=>`<option value="${p.id}">${p.name||p.id}</option>`).join('');
+  outputSelect.innerHTML=outputs.map(p=>`<option value="${p.id}">${p.name||p.id}</option>`).join('');
+  const pin=inputs.find(p=>p.name===config.inputName)||inputs.find(p=>/launchpad/i.test(p.name||''))||inputs[0];
+  const pout=outputs.find(p=>p.name===config.outputName)||outputs.find(p=>/iac/i.test(p.name||''))||outputs[0];
+  if(pin)inputSelect.value=pin.id;if(pout)outputSelect.value=pout.id;bindPorts();
+}
+function bindPorts(){
+  if(input)input.onmidimessage=null;
+  input=access?access.inputs.get(inputSelect.value):null;
+  output=access?access.outputs.get(outputSelect.value):null;
+  config.inputName=input?input.name||'':'';config.outputName=output?output.name||'':'';saveConfig();
+  if(input)input.onmidimessage=onMidi;
+  statusEl.textContent=`Input: ${config.inputName||'none'} · Output: ${config.outputName||'none'}.${input&&output&&input.name===output.name?' Warning: same input/output port, feedback loop possible.':''}`;
+}
+function onMidi(event){
+  const [status,number,value]=event.data,nibble=status&0xF0,channel=status&0x0F;
+  let type=null,pressed=false,released=false;
+  if(nibble===0x90&&value>0){type='note';pressed=true;}
+  else if(nibble===0x80||(nibble===0x90&&value===0)){type='note';released=true;}
+  else if(nibble===0xB0){type='cc';pressed=value>=64;released=value<64;}
+  else return;
+  if(learnIndex!==null&&pressed){config.lanes[learnIndex].trigger={type,channel,number};selectedIndex=learnIndex;statusEl.textContent=`${config.lanes[learnIndex].name} learned ${triggerLabel(config.lanes[learnIndex].trigger)}.`;learnIndex=null;saveConfig();render();return;}
+  config.lanes.forEach((cfg,i)=>{const t=cfg.trigger;if(!t||t.type!==type||t.channel!==channel||t.number!==number)return;if(pressed)punch(i);if(released)release(i);});
+}
+$('addBinding').onclick=()=>{config.lanes.push(defaultBinding(config.lanes.length));selectedIndex=config.lanes.length-1;saveConfig();render();};
+inputSelect.onchange=bindPorts;outputSelect.onchange=bindPorts;
+$('connect').onclick=async()=>{try{if(!navigator.requestMIDIAccess)throw new Error('Web MIDI unavailable in this browser/context.');access=await navigator.requestMIDIAccess({sysex:true});access.onstatechange=fillPorts;fillPorts();}catch(err){statusEl.textContent=`Connection failed: ${err.message}`;}};
+$('exportConfig').onclick=()=>{const blob=new Blob([JSON.stringify(config,null,2)],{type:'application/json'}),a=document.createElement('a');a.href=URL.createObjectURL(blob);a.download='midi-punch-config.json';a.click();URL.revokeObjectURL(a.href);};
+$('importConfig').onchange=async event=>{const file=event.target.files[0];if(!file)return;try{const p=JSON.parse(await file.text());if(!Array.isArray(p.lanes))throw new Error('No lanes array.');config={...config,...p,lanes:p.lanes.map((b,i)=>({...defaultBinding(i),...b}))};selectedIndex=0;saveConfig();render();fillPorts();statusEl.textContent=`Imported ${config.lanes.length} binding(s).`;}catch(err){statusEl.textContent=`Import failed: ${err.message}`;}event.target.value='';};
+loadConfig();renderPresets();render();
+</script>
+</body>
+</html>
