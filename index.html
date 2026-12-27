@@ -126,11 +126,7 @@
   .file-btn:hover { border-color: var(--border-strong); background: #262a31; }
   .menu-note { font-size: 11px; color: var(--muted); line-height: 1.35; }
 
-  main {
-    flex: 1;
-    overflow: auto;
-    padding: 10px;
-  }
+  main { flex: 1; overflow: auto; padding: 10px; }
   .gridwrap {
     display: grid;
     grid-template-columns: repeat(auto-fill, minmax(96px, 1fr));
@@ -145,6 +141,7 @@
     text-align: center;
     cursor: pointer;
     user-select: none;
+    touch-action: manipulation;
   }
   .cell:hover { border-color: var(--border-strong); background: var(--surface-hover); }
   .cell.selected { border-color: var(--accent); }
@@ -163,12 +160,7 @@
   .cell:hover .cell-edit, .cell.selected .cell-edit, .cell-edit:focus { opacity: 1; }
   .cell-edit:hover { color: var(--text); border-color: var(--border-strong); background: var(--bg); }
 
-  .gauge {
-    position: relative;
-    width: 64px;
-    height: 54px;
-    margin: 0 auto 4px;
-  }
+  .gauge { position: relative; width: 64px; height: 54px; margin: 0 auto 4px; }
   .gauge svg { display: block; width: 64px; height: 54px; }
   .gauge-track { fill: none; stroke: #2b2f36; stroke-width: 6; stroke-linecap: butt; }
   .gauge-fill { fill: none; stroke: var(--accent); stroke-width: 6; stroke-linecap: butt; }
@@ -248,12 +240,7 @@
     flex-direction: column;
     gap: 10px;
   }
-  .editor-actions {
-    display: flex;
-    align-items: center;
-    gap: 6px;
-    flex-wrap: wrap;
-  }
+  .editor-actions { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
   .editor-actions .trigger-tag {
     margin-right: auto;
     font-size: 12px;
@@ -269,19 +256,8 @@
     border-radius: 4px;
     display: block;
   }
-  .curve-meta {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 8px;
-    flex-wrap: wrap;
-  }
-  .curve-label {
-    margin: 0;
-    font-size: 11px;
-    color: var(--muted);
-    font-variant-numeric: tabular-nums;
-  }
+  .curve-meta { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
+  .curve-label { margin: 0; font-size: 11px; color: var(--muted); font-variant-numeric: tabular-nums; }
   .form-grid {
     display: grid;
     grid-template-columns: repeat(auto-fill, minmax(110px, 1fr));
@@ -374,164 +350,369 @@ const STORAGE_KEY = 'midiPunch.v2';
 const GAUGE_R = 24;
 const GAUGE_CIRC = 2 * Math.PI * GAUGE_R;
 const GAUGE_ARC = GAUGE_CIRC * 0.75;
+const GAUGE_CIRC_STR = GAUGE_CIRC.toFixed(1);
+const GAUGE_TRACK_STR = `${GAUGE_ARC.toFixed(1)} ${GAUGE_CIRC_STR}`;
+
 const SHAPES = {
-  linear:x=>x,
-  easeOut:x=>1-Math.pow(1-x,3),
-  easeIn:x=>x*x*x,
-  easeInOut:x=>x<.5?4*x*x*x:1-Math.pow(-2*x+2,3)/2,
-  expo:x=>x===0?0:Math.pow(2,10*x-10),
-  snap:x=>x<.12?x/.12:1,
-  bounce:x=>{const n=7.5625,d=2.75;if(x<1/d)return n*x*x;if(x<2/d)return n*(x-=1.5/d)*x+.75;if(x<2.5/d)return n*(x-=2.25/d)*x+.9375;return n*(x-=2.625/d)*x+.984375;}
+  linear: x => x,
+  easeOut: x => 1 - Math.pow(1 - x, 3),
+  easeIn: x => x * x * x,
+  easeInOut: x => x < .5 ? 4 * x * x * x : 1 - Math.pow(-2 * x + 2, 3) / 2,
+  expo: x => x === 0 ? 0 : Math.pow(2, 10 * x - 10),
+  snap: x => x < .12 ? x / .12 : 1,
+  bounce: x => {
+    const n = 7.5625, d = 2.75;
+    if (x < 1 / d) return n * x * x;
+    if (x < 2 / d) return n * (x -= 1.5 / d) * x + .75;
+    if (x < 2.5 / d) return n * (x -= 2.25 / d) * x + .9375;
+    return n * (x -= 2.625 / d) * x + .984375;
+  }
 };
-const defaultBinding = i => ({name:`Punch ${i+1}`,trigger:null,outChannel:0,outCC:20+i,from:0,to:127,minLimit:0,maxLimit:127,invert:false,attackMs:35,holdMs:90,releaseMs:420,shape:'easeOut',mode:'momentary',ledEnabled:true,inactiveColor:1,activeColor:21,ledMode:'value',glowColor:'#00ff66',glowMin:4,glowMax:100});
-let config = {lanes:[],inputName:'',outputName:'',ledOutputName:''};
-let access=null,input=null,output=null,ledOutput=null,learnIndex=null,selectedIndex=-1;
-const animations=new Map(), stateByIndex=new Map();
-const $=id=>document.getElementById(id);
-const statusEl=$('status'), inputSelect=$('inputSelect'), outputSelect=$('outputSelect'), ledOutputSelect=$('ledOutputSelect');
-const editorDialog=$('editorDialog'), presetSelect=$('presetSelect'), midiDot=$('midiDot');
-const LED_COLORS=[[0,'Off'],[1,'Dark grey'],[2,'Grey'],[3,'White'],[5,'Red'],[6,'Dim red'],[9,'Orange'],[13,'Yellow'],[21,'Green'],[22,'Dim green'],[37,'Light blue'],[45,'Blue'],[46,'Dim blue'],[53,'Pink'],[81,'Purple'],[90,'Cyan']];
+
+const LED_COLORS = [[0,'Off'],[1,'Dark grey'],[2,'Grey'],[3,'White'],[5,'Red'],[6,'Dim red'],[9,'Orange'],[13,'Yellow'],[21,'Green'],[22,'Dim green'],[37,'Light blue'],[45,'Blue'],[46,'Dim blue'],[53,'Pink'],[81,'Purple'],[90,'Cyan']];
 
 const PRESETS = [
-  ['Instant punch',{from:0,to:127,minLimit:0,maxLimit:127,invert:false,attackMs:10,holdMs:70,releaseMs:260,shape:'snap',mode:'momentary'}],
-  ['Soft punch',{from:0,to:110,minLimit:0,maxLimit:110,invert:false,attackMs:90,holdMs:120,releaseMs:520,shape:'easeOut',mode:'momentary'}],
-  ['Micro hit',{from:0,to:127,minLimit:0,maxLimit:127,invert:false,attackMs:5,holdMs:25,releaseMs:110,shape:'snap',mode:'momentary'}],
-  ['Slow swell',{from:0,to:127,minLimit:0,maxLimit:127,invert:false,attackMs:1400,holdMs:250,releaseMs:1800,shape:'easeInOut',mode:'momentary'}],
-  ['Duck down',{from:127,to:20,minLimit:20,maxLimit:127,invert:false,attackMs:45,holdMs:180,releaseMs:650,shape:'easeOut',mode:'momentary'}],
-  ['Inverse duck',{from:0,to:107,minLimit:0,maxLimit:107,invert:true,attackMs:45,holdMs:180,releaseMs:650,shape:'easeOut',mode:'momentary'}],
-  ['Bounce in',{from:0,to:127,minLimit:0,maxLimit:127,invert:false,attackMs:650,holdMs:80,releaseMs:500,shape:'bounce',mode:'momentary'}],
-  ['Snap hold',{from:0,to:127,minLimit:0,maxLimit:127,invert:false,attackMs:25,holdMs:0,releaseMs:180,shape:'snap',mode:'hold'}],
-  ['Long fade',{from:0,to:127,minLimit:0,maxLimit:127,invert:false,attackMs:2200,holdMs:0,releaseMs:2200,shape:'easeInOut',mode:'toggle'}],
-  ['Half punch',{from:0,to:127,minLimit:0,maxLimit:64,invert:false,attackMs:35,holdMs:90,releaseMs:420,shape:'easeOut',mode:'momentary'}]
+  ['Instant punch', {from:0,to:127,minLimit:0,maxLimit:127,invert:false,attackMs:10,holdMs:70,releaseMs:260,shape:'snap',mode:'momentary'}],
+  ['Soft punch',    {from:0,to:110,minLimit:0,maxLimit:110,invert:false,attackMs:90,holdMs:120,releaseMs:520,shape:'easeOut',mode:'momentary'}],
+  ['Micro hit',     {from:0,to:127,minLimit:0,maxLimit:127,invert:false,attackMs:5,holdMs:25,releaseMs:110,shape:'snap',mode:'momentary'}],
+  ['Slow swell',    {from:0,to:127,minLimit:0,maxLimit:127,invert:false,attackMs:1400,holdMs:250,releaseMs:1800,shape:'easeInOut',mode:'momentary'}],
+  ['Duck down',     {from:127,to:20,minLimit:20,maxLimit:127,invert:false,attackMs:45,holdMs:180,releaseMs:650,shape:'easeOut',mode:'momentary'}],
+  ['Inverse duck',  {from:0,to:107,minLimit:0,maxLimit:107,invert:true,attackMs:45,holdMs:180,releaseMs:650,shape:'easeOut',mode:'momentary'}],
+  ['Bounce in',     {from:0,to:127,minLimit:0,maxLimit:127,invert:false,attackMs:650,holdMs:80,releaseMs:500,shape:'bounce',mode:'momentary'}],
+  ['Snap hold',     {from:0,to:127,minLimit:0,maxLimit:127,invert:false,attackMs:25,holdMs:0,releaseMs:180,shape:'snap',mode:'hold'}],
+  ['Long fade',     {from:0,to:127,minLimit:0,maxLimit:127,invert:false,attackMs:2200,holdMs:0,releaseMs:2200,shape:'easeInOut',mode:'toggle'}],
+  ['Half punch',    {from:0,to:127,minLimit:0,maxLimit:64,invert:false,attackMs:35,holdMs:90,releaseMs:420,shape:'easeOut',mode:'momentary'}]
 ];
 
-function renderPresets(){
-  presetSelect.innerHTML='<option value="">Preset curves…</option>'+PRESETS.map(([name],i)=>`<option value="${i}">${name}</option>`).join('');
-  presetSelect.onchange=()=>{
-    if(presetSelect.value===''||selectedIndex<0)return;
-    const [name,preset]=PRESETS[Number(presetSelect.value)];
-    Object.assign(config.lanes[selectedIndex],JSON.parse(JSON.stringify(preset)));
-    presetSelect.value='';
-    saveConfig();render();
-    statusEl.textContent=`Applied preset ${name} to ${config.lanes[selectedIndex].name}.`;
-  };
+const defaultBinding = i => ({
+  name: `Punch ${i + 1}`, trigger: null, outChannel: 0, outCC: Math.min(127, 20 + i),
+  from: 0, to: 127, minLimit: 0, maxLimit: 127, invert: false,
+  attackMs: 35, holdMs: 90, releaseMs: 420, shape: 'easeOut', mode: 'momentary',
+  ledEnabled: true, inactiveColor: 1, activeColor: 21, ledMode: 'value',
+  glowColor: '#00ff66', glowMin: 4, glowMax: 100
+});
+
+const $ = id => document.getElementById(id);
+const statusEl = $('status'), gridEl = $('bindingGrid'), editorEl = $('editor');
+const inputSelect = $('inputSelect'), outputSelect = $('outputSelect'), ledOutputSelect = $('ledOutputSelect');
+const editorDialog = $('editorDialog'), editorTitle = $('editorTitle'), presetSelect = $('presetSelect');
+const curveCanvas = $('curve'), curveCtx = curveCanvas.getContext('2d'), curveLabel = $('curveLabel');
+const midiDot = $('midiDot'), bindingCountEl = $('bindingCount');
+
+// Reusable MIDI byte buffers to avoid GC allocations during 60fps sweeps
+const midiMsg3 = new Uint8Array(3);
+const sysexRgb = new Uint8Array([0xF0, 0x00, 0x20, 0x29, 0x02, 0x18, 0x0B, 0, 0, 0, 0, 0xF7]);
+
+let config = { lanes: [], inputName: '', outputName: '', ledOutputName: '' };
+let states = [];   // Parallel runtime state per lane: { value, toggled, held, active, ledKey, rgbHex, rgb, anim }
+let meterEls = []; // Cached DOM refs per lane: { cell, ring, val }
+let access = null, input = null, output = null, ledOutput = null;
+let learnIndex = null, selectedIndex = -1, rafId = 0, heldPointerIndex = -1;
+
+const esc = s => String(s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const clamp127 = v => Math.max(0, Math.min(127, Math.round(Number(v) || 0)));
+const triggerLabel = t => t ? `${t.type === 'note' ? 'Note' : 'CC'} ${t.number} ch ${t.channel + 1}` : 'not learned';
+const makeState = () => ({ value: null, toggled: false, held: false, active: false, ledKey: -1, rgbHex: '', rgb: null, anim: null });
+
+function loadConfig() {
+  try {
+    const p = JSON.parse(localStorage.getItem(STORAGE_KEY) || 'null');
+    if (p && Array.isArray(p.lanes)) {
+      config = { ...config, ...p, lanes: p.lanes.map((b, i) => ({ ...defaultBinding(i), ...b })) };
+      states = config.lanes.map(makeState);
+    }
+  } catch (_) {}
+}
+function saveConfig() { localStorage.setItem(STORAGE_KEY, JSON.stringify(config)); }
+function ensureSelection() { selectedIndex = config.lanes.length ? Math.max(0, Math.min(selectedIndex, config.lanes.length - 1)) : -1; }
+
+function effectiveValue(i, value) {
+  const cfg = config.lanes[i];
+  const lo = Math.min(cfg.minLimit ?? 0, cfg.maxLimit ?? 127);
+  const hi = Math.max(cfg.minLimit ?? 0, cfg.maxLimit ?? 127);
+  let v = clamp127(value);
+  if (cfg.invert) v = 127 - v;
+  return v < lo ? lo : v > hi ? hi : v;
 }
 
-function loadConfig(){try{const p=JSON.parse(localStorage.getItem(STORAGE_KEY)||'null');if(p&&Array.isArray(p.lanes)){config={...config,...p,lanes:p.lanes.map((b,i)=>({...defaultBinding(i),...b}))};}}catch(_){}}
-function saveConfig(){localStorage.setItem(STORAGE_KEY,JSON.stringify(config));}
-function clamp127(v){return Math.max(0,Math.min(127,Math.round(Number(v)||0)));}
-function triggerLabel(t){return t?`${t.type==='note'?'Note':'CC'} ${t.number} ch ${t.channel+1}`:'not learned';}
-function ensureSelection(){selectedIndex=config.lanes.length?Math.max(0,Math.min(selectedIndex,config.lanes.length-1)):-1;}
-function effectiveValue(i,value){const cfg=config.lanes[i],lo=Math.min(cfg.minLimit??0,cfg.maxLimit??127),hi=Math.max(cfg.minLimit??0,cfg.maxLimit??127);let v=clamp127(value);if(cfg.invert)v=127-v;return Math.max(lo,Math.min(hi,v));}
-function sendCC(i,value){const v=effectiveValue(i,value),s=stateByIndex.get(i)||{};if(s.value===v)return;s.value=v;stateByIndex.set(i,s);updateMeter(i,v);sendLed(i);if(output)output.send([0xB0+config.lanes[i].outChannel,config.lanes[i].outCC,v]);}
-function cancelAnimation(i){const id=animations.get(i);if(id)cancelAnimationFrame(id);animations.delete(i);}
-function animateValue(i,startValue,endValue,durationMs,shapeName,done){cancelAnimation(i);const shape=SHAPES[shapeName]||SHAPES.linear,start=performance.now();const tick=now=>{const x=durationMs<=0?1:Math.min(1,(now-start)/durationMs);sendCC(i,startValue+(endValue-startValue)*shape(x));if(x<1)animations.set(i,requestAnimationFrame(tick));else{animations.delete(i);if(done)done();}};animations.set(i,requestAnimationFrame(tick));}
-function isActive(i){const cfg=config.lanes[i],s=stateByIndex.get(i)||{};return cfg.mode==='toggle'?!!s.toggled:cfg.mode==='hold'?!!s.held:!!s.active;}
-function hexRgb(hex){const m=/^#?([0-9a-f]{6})$/i.exec(hex||'');if(!m)return[0,255,102];const n=parseInt(m[1],16);return[(n>>16)&255,(n>>8)&255,n&255];}
-function sendLed(i,forceActive){
-  const cfg=config.lanes[i];if(!cfg||!cfg.ledEnabled||!cfg.trigger||!ledOutput)return;
-  if((cfg.ledMode||'value')==='value'){
-    const s=stateByIndex.get(i)||{},value=s.value??effectiveValue(i,cfg.from);
-    const lo=Math.min(cfg.minLimit??0,cfg.maxLimit??127),hi=Math.max(cfg.minLimit??0,cfg.maxLimit??127);
-    const t=hi===lo?1:Math.max(0,Math.min(1,(value-lo)/(hi-lo)));
-    const brightness=((cfg.glowMin??4)+((cfg.glowMax??100)-(cfg.glowMin??4))*t)/100;
-    const rgb=hexRgb(cfg.glowColor).map(c=>Math.max(0,Math.min(63,Math.round(c/255*63*brightness))));
-    const key=rgb.join(',');
-    if(s.ledKey===key)return;s.ledKey=key;stateByIndex.set(i,s);
-    ledOutput.send([0xF0,0x00,0x20,0x29,0x02,0x18,0x0B,cfg.trigger.number,...rgb,0xF7]);
+function getGlowRgb(cfg, s) {
+  const hex = cfg.glowColor || '#00ff66';
+  if (s.rgbHex === hex && s.rgb) return s.rgb;
+  const m = /^#?([0-9a-f]{6})$/i.exec(hex);
+  const n = m ? parseInt(m[1], 16) : 0x00ff66;
+  s.rgbHex = hex;
+  s.rgb = [(n >> 16) & 255, (n >> 8) & 255, n & 255];
+  return s.rgb;
+}
+
+function updateMeter(i, v) {
+  const m = meterEls[i];
+  if (!m) return;
+  m.ring.setAttribute('stroke-dasharray', `${((v / 127) * GAUGE_ARC).toFixed(1)} ${GAUGE_CIRC_STR}`);
+  m.val.textContent = String(v);
+}
+
+function sendLed(i, forceActive) {
+  const cfg = config.lanes[i], s = states[i];
+  if (!cfg || !s || !cfg.ledEnabled || !cfg.trigger || !ledOutput) return;
+  if ((cfg.ledMode || 'value') === 'value') {
+    const val = s.value ?? effectiveValue(i, cfg.from);
+    const lo = Math.min(cfg.minLimit ?? 0, cfg.maxLimit ?? 127);
+    const hi = Math.max(cfg.minLimit ?? 0, cfg.maxLimit ?? 127);
+    const t = hi === lo ? 1 : Math.max(0, Math.min(1, (val - lo) / (hi - lo)));
+    const gmin = cfg.glowMin ?? 4, gmax = cfg.glowMax ?? 100;
+    const scale = ((gmin + (gmax - gmin) * t) / 100) * (63 / 255);
+    const rgb = getGlowRgb(cfg, s);
+    const r = Math.max(0, Math.min(63, Math.round(rgb[0] * scale)));
+    const g = Math.max(0, Math.min(63, Math.round(rgb[1] * scale)));
+    const b = Math.max(0, Math.min(63, Math.round(rgb[2] * scale)));
+    const key = (r << 12) | (g << 6) | b;
+    if (s.ledKey === key) return;
+    s.ledKey = key;
+    sysexRgb[7] = cfg.trigger.number;
+    sysexRgb[8] = r; sysexRgb[9] = g; sysexRgb[10] = b;
+    ledOutput.send(sysexRgb);
     return;
   }
-  const active=forceActive!==undefined?forceActive:isActive(i),color=clamp127(active?(cfg.activeColor??21):(cfg.inactiveColor??1));
-  if(cfg.trigger.type==='note')ledOutput.send([0x90+cfg.trigger.channel,cfg.trigger.number,color]);else ledOutput.send([0xB0+cfg.trigger.channel,cfg.trigger.number,color]);
-}
-function repaintLeds(){config.lanes.forEach((_,i)=>{const s=stateByIndex.get(i);if(s){delete s.ledKey;stateByIndex.set(i,s);}sendLed(i);});}
-function setActive(i,active){const s=stateByIndex.get(i)||{};s.active=active;stateByIndex.set(i,s);sendLed(i,active);}
-function punch(i){const cfg=config.lanes[i],s=stateByIndex.get(i)||{};if(cfg.mode==='toggle'){s.toggled=!s.toggled;s.active=s.toggled;stateByIndex.set(i,s);sendLed(i,s.toggled);animateValue(i,s.value??cfg.from,s.toggled?cfg.to:cfg.from,s.toggled?cfg.attackMs:cfg.releaseMs,cfg.shape);return;}if(cfg.mode==='hold'){s.held=true;s.active=true;stateByIndex.set(i,s);sendLed(i,true);animateValue(i,s.value??cfg.from,cfg.to,cfg.attackMs,cfg.shape);return;}setActive(i,true);animateValue(i,cfg.from,cfg.to,cfg.attackMs,cfg.shape,()=>setTimeout(()=>animateValue(i,cfg.to,cfg.from,cfg.releaseMs,cfg.shape,()=>setActive(i,false)),cfg.holdMs));}
-function release(i){const cfg=config.lanes[i],s=stateByIndex.get(i)||{};if(cfg.mode!=='hold'||!s.held)return;s.held=false;s.active=false;stateByIndex.set(i,s);sendLed(i,false);animateValue(i,s.value??cfg.to,cfg.from,cfg.releaseMs,cfg.shape);}
-function gaugeDash(v){return `${((v/127)*GAUGE_ARC).toFixed(1)} ${GAUGE_CIRC.toFixed(1)}`;}
-function updateMeter(i,v){const ring=$(`ring-${i}`),t=$(`value-${i}`);if(ring)ring.setAttribute('stroke-dasharray',gaugeDash(v));if(t)t.textContent=String(v);}
-
-function openEditor(i){
-  selectedIndex=i;
-  render();
-  if(!editorDialog.open)editorDialog.showModal();
+  const active = forceActive !== undefined ? forceActive : (cfg.mode === 'toggle' ? s.toggled : cfg.mode === 'hold' ? s.held : s.active);
+  const color = clamp127(active ? (cfg.activeColor ?? 21) : (cfg.inactiveColor ?? 1));
+  if (s.ledKey === color) return;
+  s.ledKey = color;
+  midiMsg3[0] = (cfg.trigger.type === 'note' ? 0x90 : 0xB0) + cfg.trigger.channel;
+  midiMsg3[1] = cfg.trigger.number;
+  midiMsg3[2] = color;
+  ledOutput.send(midiMsg3);
 }
 
-function drawCurve(){
-  ensureSelection();
-  const canvas=$('curve'),ctx=canvas.getContext('2d'),w=canvas.width,h=canvas.height;
-  ctx.clearRect(0,0,w,h);
-  if(selectedIndex<0){$('curveLabel').textContent='';return;}
-  const cfg=config.lanes[selectedIndex],pad=14,total=Math.max(1,cfg.attackMs+cfg.holdMs+cfg.releaseMs),shape=SHAPES[cfg.shape]||SHAPES.linear;
-  ctx.strokeStyle='#2b2f36';ctx.lineWidth=1;ctx.beginPath();ctx.moveTo(pad,pad);ctx.lineTo(pad,h-pad);ctx.lineTo(w-pad,h-pad);ctx.stroke();
-  ctx.strokeStyle='#4c9aff';ctx.lineWidth=2;ctx.beginPath();
-  for(let px=0;px<=w-pad*2;px++){
-    const t=px/(w-pad*2)*total;
-    let v;
-    if(t<cfg.attackMs)v=cfg.from+(cfg.to-cfg.from)*shape(cfg.attackMs?t/cfg.attackMs:1);
-    else if(t<cfg.attackMs+cfg.holdMs)v=cfg.to;
-    else v=cfg.to+(cfg.from-cfg.to)*shape(cfg.releaseMs?(t-cfg.attackMs-cfg.holdMs)/cfg.releaseMs:1);
-    const x=pad+px,y=h-pad-(effectiveValue(selectedIndex,v)/127)*(h-pad*2);
-    px===0?ctx.moveTo(x,y):ctx.lineTo(x,y);
+function sendCC(i, value) {
+  const cfg = config.lanes[i], s = states[i];
+  if (!cfg || !s) return;
+  const v = effectiveValue(i, value);
+  if (s.value === v) return;
+  s.value = v;
+  updateMeter(i, v);
+  sendLed(i);
+  if (output) {
+    midiMsg3[0] = 0xB0 + cfg.outChannel;
+    midiMsg3[1] = cfg.outCC;
+    midiMsg3[2] = v;
+    output.send(midiMsg3);
   }
-  ctx.stroke();
-  $('curveLabel').textContent=`CC ${cfg.outCC} ch ${cfg.outChannel+1} · ${cfg.from}→${cfg.to}${cfg.invert?' inv':''} · ${cfg.minLimit??0}-${cfg.maxLimit??127} · ${cfg.attackMs}/${cfg.holdMs}/${cfg.releaseMs}ms · ${cfg.shape} · ${cfg.mode}`;
 }
 
-function render(){
+function repaintLeds() {
+  for (let i = 0; i < states.length; i++) {
+    states[i].ledKey = -1;
+    sendLed(i);
+  }
+}
+
+// Single shared rAF loop that idles completely when no lanes are animating
+function ensureLoop() {
+  if (!rafId) rafId = requestAnimationFrame(tickAnimations);
+}
+
+function tickAnimations(now) {
+  rafId = 0;
+  let anyActive = false;
+  for (let i = 0; i < states.length; i++) {
+    const s = states[i], a = s.anim;
+    if (!a) continue;
+    if (a.phase === 'hold') {
+      if (now >= a.end) {
+        a.phase = 'release';
+        a.start = now;
+        a.from = a.releaseFrom;
+        a.to = a.releaseTo;
+        a.dur = a.releaseMs;
+      } else {
+        anyActive = true;
+        continue;
+      }
+    }
+    const x = a.dur <= 0 ? 1 : Math.min(1, (now - a.start) / a.dur);
+    sendCC(i, a.from + (a.to - a.from) * a.shape(x));
+    if (x < 1) {
+      anyActive = true;
+    } else if (a.phase === 'attack' && a.autoRelease) {
+      if (a.holdMs > 0) {
+        a.phase = 'hold';
+        a.end = now + a.holdMs;
+      } else {
+        a.phase = 'release';
+        a.start = now;
+        a.from = a.releaseFrom;
+        a.to = a.releaseTo;
+        a.dur = a.releaseMs;
+      }
+      anyActive = true;
+    } else {
+      s.anim = null;
+      if (a.deactivateOnDone) {
+        s.active = false;
+        sendLed(i, false);
+      }
+    }
+  }
+  if (anyActive) rafId = requestAnimationFrame(tickAnimations);
+}
+
+function startAnim(i, from, to, dur, shapeName, opts) {
+  const s = states[i];
+  if (!s) return;
+  s.anim = {
+    phase: 'attack',
+    start: performance.now(),
+    from, to, dur,
+    shape: SHAPES[shapeName] || SHAPES.linear,
+    autoRelease: !!(opts && opts.autoRelease),
+    holdMs: opts ? opts.holdMs : 0,
+    releaseMs: opts ? opts.releaseMs : 0,
+    releaseFrom: opts ? opts.releaseFrom : to,
+    releaseTo: opts ? opts.releaseTo : from,
+    deactivateOnDone: !!(opts && opts.deactivateOnDone)
+  };
+  ensureLoop();
+}
+
+function punch(i) {
+  const cfg = config.lanes[i], s = states[i];
+  if (!cfg || !s) return;
+  if (cfg.mode === 'toggle') {
+    s.toggled = !s.toggled;
+    s.active = s.toggled;
+    sendLed(i, s.toggled);
+    startAnim(i, s.value ?? cfg.from, s.toggled ? cfg.to : cfg.from, s.toggled ? cfg.attackMs : cfg.releaseMs, cfg.shape);
+    return;
+  }
+  if (cfg.mode === 'hold') {
+    s.held = true;
+    s.active = true;
+    sendLed(i, true);
+    startAnim(i, s.value ?? cfg.from, cfg.to, cfg.attackMs, cfg.shape);
+    return;
+  }
+  s.active = true;
+  sendLed(i, true);
+  startAnim(i, cfg.from, cfg.to, cfg.attackMs, cfg.shape, {
+    autoRelease: true,
+    holdMs: cfg.holdMs,
+    releaseMs: cfg.releaseMs,
+    releaseFrom: cfg.to,
+    releaseTo: cfg.from,
+    deactivateOnDone: true
+  });
+}
+
+function release(i) {
+  const cfg = config.lanes[i], s = states[i];
+  if (!cfg || !s || cfg.mode !== 'hold' || !s.held) return;
+  s.held = false;
+  s.active = false;
+  sendLed(i, false);
+  startAnim(i, s.value ?? cfg.to, cfg.from, cfg.releaseMs, cfg.shape);
+}
+
+function setSelected(i) {
+  if (selectedIndex === i) return;
+  if (meterEls[selectedIndex]) meterEls[selectedIndex].cell.classList.remove('selected');
+  selectedIndex = i;
+  if (meterEls[selectedIndex]) meterEls[selectedIndex].cell.classList.add('selected');
+}
+
+function drawCurve() {
+  if (!editorDialog.open) return;
   ensureSelection();
-  $('bindingCount').textContent=`${config.lanes.length}`;
-  $('bindingGrid').innerHTML=config.lanes.length?config.lanes.map((cfg,i)=>{
-    const s=stateByIndex.get(i),v=s&&s.value!=null?s.value:0;
-    const inside=cfg.trigger?cfg.trigger.number:'—';
-    return `<div class="cell ${i===selectedIndex?'selected':''}" data-cell="${i}" title="Click to trigger · Right-click to edit">
+  const w = curveCanvas.width, h = curveCanvas.height;
+  curveCtx.clearRect(0, 0, w, h);
+  if (selectedIndex < 0) { curveLabel.textContent = ''; return; }
+  const cfg = config.lanes[selectedIndex], pad = 14;
+  const total = Math.max(1, cfg.attackMs + cfg.holdMs + cfg.releaseMs);
+  const shape = SHAPES[cfg.shape] || SHAPES.linear;
+  curveCtx.strokeStyle = '#2b2f36';
+  curveCtx.lineWidth = 1;
+  curveCtx.beginPath();
+  curveCtx.moveTo(pad, pad);
+  curveCtx.lineTo(pad, h - pad);
+  curveCtx.lineTo(w - pad, h - pad);
+  curveCtx.stroke();
+  curveCtx.strokeStyle = '#4c9aff';
+  curveCtx.lineWidth = 2;
+  curveCtx.beginPath();
+  const span = w - pad * 2, ySpan = h - pad * 2;
+  for (let px = 0; px <= span; px++) {
+    const t = (px / span) * total;
+    let v;
+    if (t < cfg.attackMs) v = cfg.from + (cfg.to - cfg.from) * shape(cfg.attackMs ? t / cfg.attackMs : 1);
+    else if (t < cfg.attackMs + cfg.holdMs) v = cfg.to;
+    else v = cfg.to + (cfg.from - cfg.to) * shape(cfg.releaseMs ? (t - cfg.attackMs - cfg.holdMs) / cfg.releaseMs : 1);
+    const x = pad + px, y = h - pad - (effectiveValue(selectedIndex, v) / 127) * ySpan;
+    px === 0 ? curveCtx.moveTo(x, y) : curveCtx.lineTo(x, y);
+  }
+  curveCtx.stroke();
+  curveLabel.textContent = `CC ${cfg.outCC} ch ${cfg.outChannel + 1} · ${cfg.from}→${cfg.to}${cfg.invert ? ' inv' : ''} · ${cfg.minLimit ?? 0}-${cfg.maxLimit ?? 127} · ${cfg.attackMs}/${cfg.holdMs}/${cfg.releaseMs}ms · ${cfg.shape} · ${cfg.mode}`;
+}
+
+function renderGrid() {
+  ensureSelection();
+  bindingCountEl.textContent = String(config.lanes.length);
+  if (!config.lanes.length) {
+    gridEl.innerHTML = '<div class="empty">No bindings. Click <strong>+ Add</strong> to create one.</div>';
+    meterEls = [];
+    return;
+  }
+  gridEl.innerHTML = config.lanes.map((cfg, i) => {
+    const s = states[i], v = s && s.value != null ? s.value : 0;
+    const inside = cfg.trigger ? cfg.trigger.number : '—';
+    const dash = `${((v / 127) * GAUGE_ARC).toFixed(1)} ${GAUGE_CIRC_STR}`;
+    return `<div class="cell${i === selectedIndex ? ' selected' : ''}" data-cell="${i}" title="Click to trigger · Right-click to edit">
       <button class="cell-edit" data-edit="${i}" title="Edit binding">⋯</button>
       <div class="gauge">
         <svg viewBox="0 0 64 54" aria-hidden="true">
-          <circle class="gauge-track" cx="32" cy="30" r="${GAUGE_R}" transform="rotate(135 32 30)" stroke-dasharray="${GAUGE_ARC.toFixed(1)} ${GAUGE_CIRC.toFixed(1)}"></circle>
-          <circle class="gauge-fill" id="ring-${i}" cx="32" cy="30" r="${GAUGE_R}" transform="rotate(135 32 30)" stroke-dasharray="${gaugeDash(v)}"></circle>
+          <circle class="gauge-track" cx="32" cy="30" r="${GAUGE_R}" transform="rotate(135 32 30)" stroke-dasharray="${GAUGE_TRACK_STR}"></circle>
+          <circle class="gauge-fill" cx="32" cy="30" r="${GAUGE_R}" transform="rotate(135 32 30)" stroke-dasharray="${dash}"></circle>
         </svg>
         <div class="gauge-num">${inside}</div>
       </div>
-      <div class="name">${cfg.name}</div>
-      <div class="meta">CC ${cfg.outCC} · <span id="value-${i}">${s&&s.value!=null?v:'-'}</span></div>
-    </div>`;}).join(''):'<div class="empty">No bindings. Click <strong>+ Add</strong> to create one.</div>';
+      <div class="name">${esc(cfg.name)}</div>
+      <div class="meta">CC ${cfg.outCC} · <span class="val">${s && s.value != null ? v : '-'}</span></div>
+    </div>`;
+  }).join('');
+  const cells = gridEl.children;
+  meterEls = new Array(cells.length);
+  for (let i = 0; i < cells.length; i++) {
+    const cell = cells[i];
+    meterEls[i] = { cell, ring: cell.querySelector('.gauge-fill'), val: cell.querySelector('.val') };
+  }
+}
 
-  document.querySelectorAll('[data-cell]').forEach(cell=>{
-    const i=Number(cell.dataset.cell);
-    cell.onclick=e=>{if(e.target.closest('[data-edit]'))return;selectedIndex=i;punch(i);render();};
-    cell.onmouseup=()=>release(i);
-    cell.oncontextmenu=e=>{e.preventDefault();openEditor(i);};
-  });
-  document.querySelectorAll('[data-edit]').forEach(btn=>{
-    btn.onclick=e=>{e.stopPropagation();openEditor(Number(btn.dataset.edit));};
-  });
-
-  if(selectedIndex<0){
-    if(editorDialog.open)editorDialog.close();
-    $('editor').innerHTML='';
-    drawCurve();
+function renderEditor() {
+  ensureSelection();
+  if (selectedIndex < 0) {
+    if (editorDialog.open) editorDialog.close();
+    editorEl.innerHTML = '';
     return;
   }
-  const cfg=config.lanes[selectedIndex];
-  $('editorTitle').textContent=cfg.name;
-  $('editor').innerHTML=`
+  if (!editorDialog.open) return;
+  const cfg = config.lanes[selectedIndex];
+  editorTitle.textContent = cfg.name;
+  editorEl.innerHTML = `
     <div class="editor-actions">
       <span class="trigger-tag">Trigger: <strong>${triggerLabel(cfg.trigger)}</strong></span>
-      <button data-editor-action="learn" class="${learnIndex===selectedIndex?'primary':''}">${learnIndex===selectedIndex?'Listening…':'Learn'}</button>
+      <button data-editor-action="learn" class="${learnIndex === selectedIndex ? 'primary' : ''}">${learnIndex === selectedIndex ? 'Listening…' : 'Learn'}</button>
       <button data-editor-action="test">Test</button>
       <button data-editor-action="duplicate">Duplicate</button>
       <button data-editor-action="delete" class="danger">Delete</button>
     </div>
     <div class="form-grid" style="margin-top:8px">
-      <label>Name <input data-key="name" value="${cfg.name}"></label>
-      <label>Out channel <input data-key="outChannelDisplay" type="number" min="1" max="16" value="${cfg.outChannel+1}"></label>
+      <label>Name <input data-key="name" value="${esc(cfg.name)}"></label>
+      <label>Out channel <input data-key="outChannelDisplay" type="number" min="1" max="16" value="${cfg.outChannel + 1}"></label>
       <label>Out CC <input data-key="outCC" type="number" min="0" max="127" value="${cfg.outCC}"></label>
-      <label>Mode <select data-key="mode">${['momentary','hold','toggle'].map(s=>`<option ${s===cfg.mode?'selected':''}>${s}</option>`).join('')}</select></label>
+      <label>Mode <select data-key="mode">${['momentary','hold','toggle'].map(s => `<option${s === cfg.mode ? ' selected' : ''}>${s}</option>`).join('')}</select></label>
       <label>From <input data-key="from" type="number" min="0" max="127" value="${cfg.from}"></label>
       <label>To <input data-key="to" type="number" min="0" max="127" value="${cfg.to}"></label>
-      <label>Curve <select data-key="shape">${Object.keys(SHAPES).map(s=>`<option ${s===cfg.shape?'selected':''}>${s}</option>`).join('')}</select></label>
-      <label class="check"><input data-key="toggleMode" type="checkbox" ${cfg.mode==='toggle'?'checked':''}> Toggle</label>
+      <label>Curve <select data-key="shape">${Object.keys(SHAPES).map(s => `<option${s === cfg.shape ? ' selected' : ''}>${s}</option>`).join('')}</select></label>
+      <label class="check"><input data-key="toggleMode" type="checkbox"${cfg.mode === 'toggle' ? ' checked' : ''}> Toggle</label>
       <label>Attack ms <input data-key="attackMs" type="number" min="0" max="5000" step="5" value="${cfg.attackMs}"></label>
       <label>Hold ms <input data-key="holdMs" type="number" min="0" max="5000" step="5" value="${cfg.holdMs}"></label>
       <label>Release ms <input data-key="releaseMs" type="number" min="0" max="10000" step="5" value="${cfg.releaseMs}"></label>
@@ -539,95 +720,241 @@ function render(){
     <details class="section-box" style="margin-top:8px">
       <summary>Limits &amp; Invert</summary>
       <div class="form-grid">
-        <label>Min limit <input data-key="minLimit" type="number" min="0" max="127" value="${cfg.minLimit??0}"></label>
-        <label>Max limit <input data-key="maxLimit" type="number" min="0" max="127" value="${cfg.maxLimit??127}"></label>
-        <label class="check"><input data-key="invert" type="checkbox" ${cfg.invert?'checked':''}> Invert</label>
+        <label>Min limit <input data-key="minLimit" type="number" min="0" max="127" value="${cfg.minLimit ?? 0}"></label>
+        <label>Max limit <input data-key="maxLimit" type="number" min="0" max="127" value="${cfg.maxLimit ?? 127}"></label>
+        <label class="check"><input data-key="invert" type="checkbox"${cfg.invert ? ' checked' : ''}> Invert</label>
       </div>
     </details>
     <details class="section-box" style="margin-top:8px">
       <summary>MIDI LED Feedback</summary>
       <div class="form-grid">
-        <label class="check"><input data-key="ledEnabled" type="checkbox" ${cfg.ledEnabled?'checked':''}> MIDI light</label>
-        <label>LED mode <select data-key="ledMode"><option value="value" ${(cfg.ledMode||'value')==='value'?'selected':''}>Glow with CC</option><option value="static" ${cfg.ledMode==='static'?'selected':''}>Inactive / on</option></select></label>
-        <label>Glow colour <input data-key="glowColor" type="color" value="${cfg.glowColor||'#00ff66'}"></label>
-        <label>Glow min % <input data-key="glowMin" type="number" min="0" max="100" value="${cfg.glowMin??4}"></label>
-        <label>Glow max % <input data-key="glowMax" type="number" min="0" max="100" value="${cfg.glowMax??100}"></label>
-        <label>Inactive colour <select data-key="inactiveColor">${LED_COLORS.map(([v,n])=>`<option value="${v}" ${v===(cfg.inactiveColor??1)?'selected':''}>${n} (${v})</option>`).join('')}</select></label>
-        <label>On colour <select data-key="activeColor">${LED_COLORS.map(([v,n])=>`<option value="${v}" ${v===(cfg.activeColor??21)?'selected':''}>${n} (${v})</option>`).join('')}</select></label>
+        <label class="check"><input data-key="ledEnabled" type="checkbox"${cfg.ledEnabled ? ' checked' : ''}> MIDI light</label>
+        <label>LED mode <select data-key="ledMode"><option value="value"${(cfg.ledMode || 'value') === 'value' ? ' selected' : ''}>Glow with CC</option><option value="static"${cfg.ledMode === 'static' ? ' selected' : ''}>Inactive / on</option></select></label>
+        <label>Glow colour <input data-key="glowColor" type="color" value="${cfg.glowColor || '#00ff66'}"></label>
+        <label>Glow min % <input data-key="glowMin" type="number" min="0" max="100" value="${cfg.glowMin ?? 4}"></label>
+        <label>Glow max % <input data-key="glowMax" type="number" min="0" max="100" value="${cfg.glowMax ?? 100}"></label>
+        <label>Inactive colour <select data-key="inactiveColor">${LED_COLORS.map(([v,n]) => `<option value="${v}"${v === (cfg.inactiveColor ?? 1) ? ' selected' : ''}>${n} (${v})</option>`).join('')}</select></label>
+        <label>On colour <select data-key="activeColor">${LED_COLORS.map(([v,n]) => `<option value="${v}"${v === (cfg.activeColor ?? 21) ? ' selected' : ''}>${n} (${v})</option>`).join('')}</select></label>
       </div>
     </details>`;
-
-  $('editor').querySelectorAll('[data-editor-action]').forEach(btn=>{
-    btn.onclick=()=>{
-      const i=selectedIndex;
-      if(btn.dataset.editorAction==='learn'){learnIndex=learnIndex===i?null:i;statusEl.textContent=learnIndex===null?'Learn cancelled.':`Press the button for ${config.lanes[i].name}.`;}
-      if(btn.dataset.editorAction==='test')punch(i);
-      if(btn.dataset.editorAction==='duplicate'){const copy=JSON.parse(JSON.stringify(config.lanes[i]));copy.name=`${copy.name} copy`;copy.outCC=clamp127(copy.outCC+1);config.lanes.splice(i+1,0,copy);selectedIndex=i+1;saveConfig();}
-      if(btn.dataset.editorAction==='delete'){cancelAnimation(i);config.lanes.splice(i,1);selectedIndex=config.lanes.length?Math.min(i,config.lanes.length-1):-1;saveConfig();}
-      render();
-    };
-    if(btn.dataset.editorAction==='test')btn.onmouseup=()=>release(selectedIndex);
-  });
-
-  $('editor').querySelectorAll('input,select').forEach(el=>el.onchange=()=>{
-    const key=el.dataset.key;
-    if(key==='outChannelDisplay')cfg.outChannel=Math.max(0,Math.min(15,Number(el.value)-1||0));
-    else if(['outCC','from','to','minLimit','maxLimit'].includes(key))cfg[key]=clamp127(el.value);
-    else if(key==='invert')cfg.invert=el.checked;
-    else if(key==='toggleMode')cfg.mode=el.checked?'toggle':'momentary';
-    else if(key==='ledEnabled')cfg.ledEnabled=el.checked;
-    else if(['inactiveColor','activeColor'].includes(key))cfg[key]=clamp127(el.value);
-    else if(['glowMin','glowMax'].includes(key))cfg[key]=Math.max(0,Math.min(100,Number(el.value)||0));
-    else if(['attackMs','holdMs','releaseMs'].includes(key))cfg[key]=Math.max(0,Number(el.value)||0);
-    else cfg[key]=el.value;
-    const st=stateByIndex.get(selectedIndex);if(st){delete st.ledKey;stateByIndex.set(selectedIndex,st);}saveConfig();render();sendLed(selectedIndex);
-  });
   drawCurve();
 }
 
-function fillPorts(){
-  const inputs=access?[...access.inputs.values()]:[],outputs=access?[...access.outputs.values()]:[];
-  inputSelect.innerHTML=inputs.map(p=>`<option value="${p.id}">${p.name||p.id}</option>`).join('');
-  outputSelect.innerHTML=outputs.map(p=>`<option value="${p.id}">${p.name||p.id}</option>`).join('');
-  ledOutputSelect.innerHTML=outputs.map(p=>`<option value="${p.id}">${p.name||p.id}</option>`).join('');
-  const pin=inputs.find(p=>p.name===config.inputName)||inputs.find(p=>/launchpad/i.test(p.name||''))||inputs[0];
-  const pout=outputs.find(p=>p.name===config.outputName)||outputs.find(p=>/iac/i.test(p.name||''))||outputs[0];
-  const pled=outputs.find(p=>p.name===config.ledOutputName)||outputs.find(p=>/launchpad/i.test(p.name||''))||outputs[0];
-  if(pin)inputSelect.value=pin.id;if(pout)outputSelect.value=pout.id;if(pled)ledOutputSelect.value=pled.id;bindPorts();
-}
-function bindPorts(){
-  if(input)input.onmidimessage=null;
-  input=access?access.inputs.get(inputSelect.value):null;
-  output=access?access.outputs.get(outputSelect.value):null;
-  ledOutput=access?access.outputs.get(ledOutputSelect.value):null;
-  config.inputName=input?input.name||'':'';config.outputName=output?output.name||'':'';config.ledOutputName=ledOutput?ledOutput.name||'':'';saveConfig();
-  if(input)input.onmidimessage=onMidi;
-  midiDot.classList.toggle('ok',!!(input||output));
-  statusEl.textContent=`In: ${config.inputName||'none'} · Out: ${config.outputName||'none'} · LED: ${config.ledOutputName||'none'}${input&&output&&input.name===output.name?' · Warning: same in/out port':''}`;
-  repaintLeds();
-}
-function onMidi(event){
-  const [status,number,value]=event.data,nibble=status&0xF0,channel=status&0x0F;
-  let type=null,pressed=false,released=false;
-  if(nibble===0x90&&value>0){type='note';pressed=true;}
-  else if(nibble===0x80||(nibble===0x90&&value===0)){type='note';released=true;}
-  else if(nibble===0xB0){type='cc';pressed=value>=64;released=value<64;}
-  else return;
-  if(learnIndex!==null&&pressed){config.lanes[learnIndex].trigger={type,channel,number};selectedIndex=learnIndex;statusEl.textContent=`${config.lanes[learnIndex].name} learned ${triggerLabel(config.lanes[learnIndex].trigger)}.`;learnIndex=null;saveConfig();render();sendLed(selectedIndex,false);return;}
-  config.lanes.forEach((cfg,i)=>{const t=cfg.trigger;if(!t||t.type!==type||t.channel!==channel||t.number!==number)return;if(pressed)punch(i);if(released)release(i);});
+function openEditor(i) {
+  setSelected(i);
+  if (!editorDialog.open) editorDialog.showModal();
+  renderEditor();
 }
 
-document.addEventListener('click',e=>{
-  document.querySelectorAll('details.menu[open]').forEach(d=>{if(!d.contains(e.target))d.open=false;});
+// Event delegation on performance grid (zero per-cell listeners, no DOM rebuild on trigger)
+gridEl.addEventListener('pointerdown', e => {
+  if (e.button !== 0) return;
+  if (e.target.closest('[data-edit]')) return;
+  const cell = e.target.closest('[data-cell]');
+  if (!cell) return;
+  const i = Number(cell.dataset.cell);
+  setSelected(i);
+  heldPointerIndex = i;
+  punch(i);
 });
-$('closeEditor').onclick=()=>editorDialog.close();
-editorDialog.addEventListener('click',e=>{if(e.target===editorDialog)editorDialog.close();});
-$('addBinding').onclick=()=>{config.lanes.push(defaultBinding(config.lanes.length));openEditor(config.lanes.length-1);saveConfig();};
-inputSelect.onchange=bindPorts;outputSelect.onchange=bindPorts;ledOutputSelect.onchange=bindPorts;$('repaintLeds').onclick=repaintLeds;
-$('connect').onclick=async()=>{try{if(!navigator.requestMIDIAccess)throw new Error('Web MIDI unavailable in this browser/context.');access=await navigator.requestMIDIAccess({sysex:true});access.onstatechange=fillPorts;fillPorts();}catch(err){statusEl.textContent=`Connection failed: ${err.message}`;}};
-$('exportConfig').onclick=()=>{const blob=new Blob([JSON.stringify(config,null,2)],{type:'application/json'}),a=document.createElement('a');a.href=URL.createObjectURL(blob);a.download='midi-punch-config.json';a.click();URL.revokeObjectURL(a.href);$('configMenu').open=false;};
-$('importConfig').onchange=async event=>{const file=event.target.files[0];if(!file)return;try{const p=JSON.parse(await file.text());if(!Array.isArray(p.lanes))throw new Error('No lanes array.');config={...config,...p,lanes:p.lanes.map((b,i)=>({...defaultBinding(i),...b}))};selectedIndex=config.lanes.length?0:-1;saveConfig();render();fillPorts();statusEl.textContent=`Imported ${config.lanes.length} binding(s).`;}catch(err){statusEl.textContent=`Import failed: ${err.message}`;}event.target.value='';$('configMenu').open=false;};
-loadConfig();renderPresets();render();
+function releaseHeldPointer() {
+  if (heldPointerIndex >= 0) {
+    release(heldPointerIndex);
+    heldPointerIndex = -1;
+  }
+}
+window.addEventListener('pointerup', releaseHeldPointer);
+window.addEventListener('pointercancel', releaseHeldPointer);
+gridEl.addEventListener('click', e => {
+  const editBtn = e.target.closest('[data-edit]');
+  if (editBtn) { e.stopPropagation(); openEditor(Number(editBtn.dataset.edit)); }
+});
+gridEl.addEventListener('contextmenu', e => {
+  const cell = e.target.closest('[data-cell]');
+  if (!cell) return;
+  e.preventDefault();
+  openEditor(Number(cell.dataset.cell));
+});
+
+// Event delegation inside editor modal
+editorEl.addEventListener('pointerdown', e => {
+  const btn = e.target.closest('[data-editor-action="test"]');
+  if (btn && e.button === 0 && selectedIndex >= 0) {
+    heldPointerIndex = selectedIndex;
+    punch(selectedIndex);
+  }
+});
+editorEl.addEventListener('click', e => {
+  const btn = e.target.closest('[data-editor-action]');
+  if (!btn || selectedIndex < 0) return;
+  const act = btn.dataset.editorAction, i = selectedIndex;
+  if (act === 'learn') {
+    learnIndex = learnIndex === i ? null : i;
+    statusEl.textContent = learnIndex === null ? 'Learn cancelled.' : `Press the button for ${config.lanes[i].name}.`;
+    renderEditor();
+  } else if (act === 'duplicate') {
+    const src = config.lanes[i];
+    const copy = { ...src, name: `${src.name} copy`, outCC: clamp127(src.outCC + 1), trigger: src.trigger ? { ...src.trigger } : null };
+    config.lanes.splice(i + 1, 0, copy);
+    states.splice(i + 1, 0, makeState());
+    selectedIndex = i + 1;
+    saveConfig(); renderGrid(); renderEditor();
+  } else if (act === 'delete') {
+    config.lanes.splice(i, 1);
+    states.splice(i, 1);
+    if (learnIndex === i) learnIndex = null;
+    else if (learnIndex !== null && learnIndex > i) learnIndex--;
+    selectedIndex = config.lanes.length ? Math.min(i, config.lanes.length - 1) : -1;
+    saveConfig(); renderGrid(); renderEditor();
+  }
+});
+editorEl.addEventListener('change', e => {
+  const el = e.target, key = el.dataset.key;
+  if (!key || selectedIndex < 0) return;
+  const cfg = config.lanes[selectedIndex];
+  if (key === 'outChannelDisplay') cfg.outChannel = Math.max(0, Math.min(15, Number(el.value) - 1 || 0));
+  else if (key === 'outCC' || key === 'from' || key === 'to' || key === 'minLimit' || key === 'maxLimit') cfg[key] = clamp127(el.value);
+  else if (key === 'invert') cfg.invert = el.checked;
+  else if (key === 'toggleMode') cfg.mode = el.checked ? 'toggle' : 'momentary';
+  else if (key === 'ledEnabled') cfg.ledEnabled = el.checked;
+  else if (key === 'inactiveColor' || key === 'activeColor') cfg[key] = clamp127(el.value);
+  else if (key === 'glowMin' || key === 'glowMax') cfg[key] = Math.max(0, Math.min(100, Number(el.value) || 0));
+  else if (key === 'attackMs' || key === 'holdMs' || key === 'releaseMs') cfg[key] = Math.max(0, Number(el.value) || 0);
+  else cfg[key] = el.value;
+  states[selectedIndex].ledKey = -1;
+  saveConfig();
+  if (key === 'name' || key === 'outCC') renderGrid();
+  if (key === 'mode' || key === 'toggleMode' || key === 'name') renderEditor();
+  else drawCurve();
+  sendLed(selectedIndex);
+});
+
+presetSelect.innerHTML = '<option value="">Preset curves…</option>' + PRESETS.map(([name], i) => `<option value="${i}">${name}</option>`).join('');
+presetSelect.onchange = () => {
+  if (presetSelect.value === '' || selectedIndex < 0) return;
+  const [name, preset] = PRESETS[Number(presetSelect.value)];
+  Object.assign(config.lanes[selectedIndex], preset);
+  presetSelect.value = '';
+  states[selectedIndex].ledKey = -1;
+  saveConfig(); renderEditor(); sendLed(selectedIndex);
+  statusEl.textContent = `Applied preset ${name} to ${config.lanes[selectedIndex].name}.`;
+};
+
+function fillPorts() {
+  const inputs = access ? [...access.inputs.values()] : [];
+  const outputs = access ? [...access.outputs.values()] : [];
+  const opts = list => list.map(p => `<option value="${esc(p.id)}">${esc(p.name || p.id)}</option>`).join('');
+  inputSelect.innerHTML = opts(inputs);
+  outputSelect.innerHTML = opts(outputs);
+  ledOutputSelect.innerHTML = opts(outputs);
+  const pin = inputs.find(p => p.name === config.inputName) || inputs.find(p => /launchpad/i.test(p.name || '')) || inputs[0];
+  const pout = outputs.find(p => p.name === config.outputName) || outputs.find(p => /iac/i.test(p.name || '')) || outputs[0];
+  const pled = outputs.find(p => p.name === config.ledOutputName) || outputs.find(p => /launchpad/i.test(p.name || '')) || outputs[0];
+  if (pin) inputSelect.value = pin.id;
+  if (pout) outputSelect.value = pout.id;
+  if (pled) ledOutputSelect.value = pled.id;
+  bindPorts();
+}
+
+function bindPorts() {
+  if (input) input.onmidimessage = null;
+  input = access ? access.inputs.get(inputSelect.value) : null;
+  output = access ? access.outputs.get(outputSelect.value) : null;
+  ledOutput = access ? access.outputs.get(ledOutputSelect.value) : null;
+  const inName = input ? input.name || '' : '';
+  const outName = output ? output.name || '' : '';
+  const ledName = ledOutput ? ledOutput.name || '' : '';
+  if (config.inputName !== inName || config.outputName !== outName || config.ledOutputName !== ledName) {
+    config.inputName = inName; config.outputName = outName; config.ledOutputName = ledName;
+    saveConfig();
+  }
+  if (input) input.onmidimessage = onMidi;
+  midiDot.classList.toggle('ok', !!(input || output));
+  statusEl.textContent = `In: ${inName || 'none'} · Out: ${outName || 'none'} · LED: ${ledName || 'none'}${input && output && inName === outName ? ' · Warning: same in/out port' : ''}`;
+  repaintLeds();
+}
+
+function onMidi(event) {
+  const data = event.data;
+  const status = data[0], number = data[1], value = data[2];
+  const nibble = status & 0xF0, channel = status & 0x0F;
+  let type = null, pressed = false, released = false;
+  if (nibble === 0x90 && value > 0) { type = 'note'; pressed = true; }
+  else if (nibble === 0x80 || (nibble === 0x90 && value === 0)) { type = 'note'; released = true; }
+  else if (nibble === 0xB0) { type = 'cc'; pressed = value >= 64; released = value < 64; }
+  else return;
+  if (learnIndex !== null && pressed) {
+    const idx = learnIndex;
+    config.lanes[idx].trigger = { type, channel, number };
+    learnIndex = null;
+    states[idx].ledKey = -1;
+    statusEl.textContent = `${config.lanes[idx].name} learned ${triggerLabel(config.lanes[idx].trigger)}.`;
+    saveConfig(); setSelected(idx); renderGrid(); renderEditor(); sendLed(idx, false);
+    return;
+  }
+  const lanes = config.lanes;
+  for (let i = 0; i < lanes.length; i++) {
+    const t = lanes[i].trigger;
+    if (!t || t.type !== type || t.channel !== channel || t.number !== number) continue;
+    if (pressed) punch(i);
+    if (released) release(i);
+  }
+}
+
+document.addEventListener('click', e => {
+  document.querySelectorAll('details.menu[open]').forEach(d => { if (!d.contains(e.target)) d.open = false; });
+});
+$('closeEditor').onclick = () => editorDialog.close();
+editorDialog.addEventListener('click', e => { if (e.target === editorDialog) editorDialog.close(); });
+editorDialog.addEventListener('close', () => { if (learnIndex !== null) { learnIndex = null; statusEl.textContent = 'Learn cancelled.'; } });
+$('addBinding').onclick = () => {
+  config.lanes.push(defaultBinding(config.lanes.length));
+  states.push(makeState());
+  saveConfig(); renderGrid(); openEditor(config.lanes.length - 1);
+};
+inputSelect.onchange = bindPorts;
+outputSelect.onchange = bindPorts;
+ledOutputSelect.onchange = bindPorts;
+$('repaintLeds').onclick = repaintLeds;
+$('connect').onclick = async () => {
+  try {
+    if (!navigator.requestMIDIAccess) throw new Error('Web MIDI unavailable in this browser/context.');
+    access = await navigator.requestMIDIAccess({ sysex: true });
+    access.onstatechange = fillPorts;
+    fillPorts();
+  } catch (err) {
+    statusEl.textContent = `Connection failed: ${err.message}`;
+  }
+};
+$('exportConfig').onclick = () => {
+  const blob = new Blob([JSON.stringify(config, null, 2)], { type: 'application/json' });
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(blob);
+  a.download = 'midi-punch-config.json';
+  a.click();
+  URL.revokeObjectURL(a.href);
+  $('configMenu').open = false;
+};
+$('importConfig').onchange = async event => {
+  const file = event.target.files[0];
+  if (!file) return;
+  try {
+    const p = JSON.parse(await file.text());
+    if (!Array.isArray(p.lanes)) throw new Error('No lanes array.');
+    config = { ...config, ...p, lanes: p.lanes.map((b, i) => ({ ...defaultBinding(i), ...b })) };
+    states = config.lanes.map(makeState);
+    selectedIndex = config.lanes.length ? 0 : -1;
+    saveConfig(); renderGrid(); renderEditor(); fillPorts();
+    statusEl.textContent = `Imported ${config.lanes.length} binding(s).`;
+  } catch (err) {
+    statusEl.textContent = `Import failed: ${err.message}`;
+  }
+  event.target.value = '';
+  $('configMenu').open = false;
+};
+
+loadConfig();
+renderGrid();
 </script>
 </body>
 </html>
