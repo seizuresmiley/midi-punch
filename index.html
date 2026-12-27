@@ -312,6 +312,15 @@
       <label>Input <select id="inputSelect"></select></label>
       <label>Output <select id="outputSelect"></select></label>
       <label>LED output <select id="ledOutputSelect"></select></label>
+      <label>LED protocol <select id="ledProtocolSelect">
+        <option value="auto">Auto-detect</option>
+        <option value="mk2">Launchpad MK2</option>
+        <option value="mk3_mini">Launchpad Mini MK3</option>
+        <option value="lp_x">Launchpad X</option>
+        <option value="pro_mk3">Launchpad Pro MK3</option>
+        <option value="pro">Launchpad Pro</option>
+        <option value="generic">Generic (Note/CC only)</option>
+      </select></label>
     </div>
   </details>
   <details class="menu" id="configMenu">
@@ -394,25 +403,59 @@ const defaultBinding = i => ({
 
 const $ = id => document.getElementById(id);
 const statusEl = $('status'), gridEl = $('bindingGrid'), editorEl = $('editor');
-const inputSelect = $('inputSelect'), outputSelect = $('outputSelect'), ledOutputSelect = $('ledOutputSelect');
+const inputSelect = $('inputSelect'), outputSelect = $('outputSelect'), ledOutputSelect = $('ledOutputSelect'), ledProtocolSelect = $('ledProtocolSelect');
 const editorDialog = $('editorDialog'), editorTitle = $('editorTitle'), presetSelect = $('presetSelect');
 const curveCanvas = $('curve'), curveCtx = curveCanvas.getContext('2d'), curveLabel = $('curveLabel');
 const midiDot = $('midiDot'), bindingCountEl = $('bindingCount');
 
-// Reusable MIDI byte buffers to avoid GC allocations during 60fps sweeps
+// Reusable MIDI byte buffers to avoid GC allocations during sweeps
 const midiMsg3 = new Uint8Array(3);
-const sysexRgb = new Uint8Array([0xF0, 0x00, 0x20, 0x29, 0x02, 0x18, 0x0B, 0, 0, 0, 0, 0xF7]);
+const sysexRgb12 = new Uint8Array([0xF0, 0x00, 0x20, 0x29, 0x02, 0x18, 0x0B, 0, 0, 0, 0, 0xF7]);
+const sysexRgb13 = new Uint8Array([0xF0, 0x00, 0x20, 0x29, 0x02, 0x0C, 0x03, 0x03, 0, 0, 0, 0, 0xF7]);
+const LP_SYSEX = {
+  mk2:      { dev: 0x18, bits: 6 },
+  pro:      { dev: 0x10, bits: 6 },
+  mk3_mini: { dev: 0x0D, bits: 7 },
+  lp_x:     { dev: 0x0C, bits: 7 },
+  pro_mk3:  { dev: 0x0E, bits: 7 }
+};
 
-let config = { lanes: [], inputName: '', outputName: '', ledOutputName: '' };
-let states = [];   // Parallel runtime state per lane: { value, toggled, held, active, ledKey, rgbHex, rgb, anim }
+let config = { lanes: [], inputName: '', outputName: '', ledOutputName: '', ledProtocol: 'auto' };
+let states = [];   // Parallel runtime state per lane
 let meterEls = []; // Cached DOM refs per lane: { cell, ring, val }
 let access = null, input = null, output = null, ledOutput = null;
-let learnIndex = null, selectedIndex = -1, rafId = 0, heldPointerIndex = -1;
+let learnIndex = null, selectedIndex = -1, heldPointerIndex = -1;
+let timerRunning = false, fallbackTimer = 0, meterRaf = 0, portTimer = 0, timerWorker = null;
 
 const esc = s => String(s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const clamp127 = v => Math.max(0, Math.min(127, Math.round(Number(v) || 0)));
 const triggerLabel = t => t ? `${t.type === 'note' ? 'Note' : 'CC'} ${t.number} ch ${t.channel + 1}` : 'not learned';
-const makeState = () => ({ value: null, toggled: false, held: false, active: false, ledKey: -1, rgbHex: '', rgb: null, anim: null });
+const makeState = () => ({ rawValue: null, value: null, toggled: false, held: false, active: false, ccDown: false, dirty: false, ledKey: -1, rgbHex: '', rgb: null, anim: null });
+
+// Dedicated Web Worker timer keeps MIDI CC sweeps running when the window is occluded or in a background tab
+try {
+  const blob = new Blob(['let t=0;onmessage=e=>{if(e.data===1){if(!t)t=setInterval(()=>postMessage(0),8);}else if(t){clearInterval(t);t=0;}};'], { type: 'text/javascript' });
+  const url = URL.createObjectURL(blob);
+  timerWorker = new Worker(url);
+  URL.revokeObjectURL(url);
+  timerWorker.onmessage = () => tickAnimations(performance.now());
+} catch (_) {
+  timerWorker = null;
+}
+
+function startTimer() {
+  if (timerRunning) return;
+  timerRunning = true;
+  if (timerWorker) timerWorker.postMessage(1);
+  else fallbackTimer = setInterval(() => tickAnimations(performance.now()), 8);
+}
+
+function stopTimer() {
+  if (!timerRunning) return;
+  timerRunning = false;
+  if (timerWorker) timerWorker.postMessage(0);
+  else if (fallbackTimer) { clearInterval(fallbackTimer); fallbackTimer = 0; }
+}
 
 function loadConfig() {
   try {
@@ -422,6 +465,7 @@ function loadConfig() {
       states = config.lanes.map(makeState);
     }
   } catch (_) {}
+  ledProtocolSelect.value = config.ledProtocol || 'auto';
 }
 function saveConfig() { localStorage.setItem(STORAGE_KEY, JSON.stringify(config)); }
 function ensureSelection() { selectedIndex = config.lanes.length ? Math.max(0, Math.min(selectedIndex, config.lanes.length - 1)) : -1; }
@@ -445,33 +489,102 @@ function getGlowRgb(cfg, s) {
   return s.rgb;
 }
 
-function updateMeter(i, v) {
+function safeSend(port, data) {
+  if (!port || port.state === 'disconnected') return false;
+  try {
+    port.send(data);
+    return true;
+  } catch (err) {
+    statusEl.textContent = `MIDI send error (${port.name || 'port'}): ${err.message}`;
+    return false;
+  }
+}
+
+function resolveLedProtocol() {
+  const pref = config.ledProtocol || 'auto';
+  if (pref !== 'auto') return pref;
+  const name = (ledOutput && ledOutput.name) || '';
+  if (/launchpad.*pro.*mk3|lppro.*mk3/i.test(name)) return 'pro_mk3';
+  if (/launchpad.*mini.*mk3|lpmini.*mk3/i.test(name)) return 'mk3_mini';
+  if (/launchpad.*\bx\b|lpx/i.test(name)) return 'lp_x';
+  if (/launchpad.*pro/i.test(name)) return 'pro';
+  if (/launchpad/i.test(name)) return 'mk2';
+  return 'generic';
+}
+
+function sendSysExRgb(proto, ledNum, r, g, b) {
+  const spec = LP_SYSEX[proto];
+  if (!spec) return false;
+  if (spec.bits === 6) {
+    sysexRgb12[5] = spec.dev;
+    sysexRgb12[7] = ledNum & 0x7F;
+    sysexRgb12[8] = r; sysexRgb12[9] = g; sysexRgb12[10] = b;
+    return safeSend(ledOutput, sysexRgb12);
+  }
+  sysexRgb13[5] = spec.dev;
+  sysexRgb13[8] = ledNum & 0x7F;
+  sysexRgb13[9] = r; sysexRgb13[10] = g; sysexRgb13[11] = b;
+  return safeSend(ledOutput, sysexRgb13);
+}
+
+function clearLed(cfg, triggerOverride) {
+  const t = triggerOverride || (cfg && cfg.trigger);
+  if (!t || !ledOutput) return;
+  const proto = resolveLedProtocol();
+  if ((cfg.ledMode || 'value') === 'value' && LP_SYSEX[proto]) {
+    sendSysExRgb(proto, t.number, 0, 0, 0);
+    return;
+  }
+  midiMsg3[0] = (t.type === 'note' ? 0x90 : 0xB0) + t.channel;
+  midiMsg3[1] = t.number;
+  midiMsg3[2] = 0;
+  safeSend(ledOutput, midiMsg3);
+}
+
+function updateMeterDom(i, v) {
   const m = meterEls[i];
   if (!m) return;
   m.ring.setAttribute('stroke-dasharray', `${((v / 127) * GAUGE_ARC).toFixed(1)} ${GAUGE_CIRC_STR}`);
   m.val.textContent = String(v);
 }
 
+function flushMeters() {
+  meterRaf = 0;
+  if (document.hidden) return;
+  for (let i = 0; i < states.length; i++) {
+    const s = states[i];
+    if (!s.dirty) continue;
+    s.dirty = false;
+    if (s.value != null) updateMeterDom(i, s.value);
+  }
+}
+
+function scheduleMeter(i) {
+  states[i].dirty = true;
+  if (!meterRaf && !document.hidden) meterRaf = requestAnimationFrame(flushMeters);
+}
+
 function sendLed(i, forceActive) {
   const cfg = config.lanes[i], s = states[i];
   if (!cfg || !s || !cfg.ledEnabled || !cfg.trigger || !ledOutput) return;
-  if ((cfg.ledMode || 'value') === 'value') {
+  const proto = resolveLedProtocol();
+  const spec = LP_SYSEX[proto];
+  if ((cfg.ledMode || 'value') === 'value' && spec) {
     const val = s.value ?? effectiveValue(i, cfg.from);
     const lo = Math.min(cfg.minLimit ?? 0, cfg.maxLimit ?? 127);
     const hi = Math.max(cfg.minLimit ?? 0, cfg.maxLimit ?? 127);
     const t = hi === lo ? 1 : Math.max(0, Math.min(1, (val - lo) / (hi - lo)));
     const gmin = cfg.glowMin ?? 4, gmax = cfg.glowMax ?? 100;
-    const scale = ((gmin + (gmax - gmin) * t) / 100) * (63 / 255);
+    const maxCh = spec.bits === 6 ? 63 : 127;
+    const scale = ((gmin + (gmax - gmin) * t) / 100) * (maxCh / 255);
     const rgb = getGlowRgb(cfg, s);
-    const r = Math.max(0, Math.min(63, Math.round(rgb[0] * scale)));
-    const g = Math.max(0, Math.min(63, Math.round(rgb[1] * scale)));
-    const b = Math.max(0, Math.min(63, Math.round(rgb[2] * scale)));
-    const key = (r << 12) | (g << 6) | b;
+    const r = Math.max(0, Math.min(maxCh, Math.round(rgb[0] * scale)));
+    const g = Math.max(0, Math.min(maxCh, Math.round(rgb[1] * scale)));
+    const b = Math.max(0, Math.min(maxCh, Math.round(rgb[2] * scale)));
+    const key = (r << 14) | (g << 7) | b;
     if (s.ledKey === key) return;
     s.ledKey = key;
-    sysexRgb[7] = cfg.trigger.number;
-    sysexRgb[8] = r; sysexRgb[9] = g; sysexRgb[10] = b;
-    ledOutput.send(sysexRgb);
+    sendSysExRgb(proto, cfg.trigger.number, r, g, b);
     return;
   }
   const active = forceActive !== undefined ? forceActive : (cfg.mode === 'toggle' ? s.toggled : cfg.mode === 'hold' ? s.held : s.active);
@@ -481,22 +594,23 @@ function sendLed(i, forceActive) {
   midiMsg3[0] = (cfg.trigger.type === 'note' ? 0x90 : 0xB0) + cfg.trigger.channel;
   midiMsg3[1] = cfg.trigger.number;
   midiMsg3[2] = color;
-  ledOutput.send(midiMsg3);
+  safeSend(ledOutput, midiMsg3);
 }
 
-function sendCC(i, value) {
+function sendCC(i, rawValue) {
   const cfg = config.lanes[i], s = states[i];
   if (!cfg || !s) return;
-  const v = effectiveValue(i, value);
+  s.rawValue = rawValue;
+  const v = effectiveValue(i, rawValue);
   if (s.value === v) return;
   s.value = v;
-  updateMeter(i, v);
+  scheduleMeter(i);
   sendLed(i);
   if (output) {
     midiMsg3[0] = 0xB0 + cfg.outChannel;
     midiMsg3[1] = cfg.outCC;
     midiMsg3[2] = v;
-    output.send(midiMsg3);
+    safeSend(output, midiMsg3);
   }
 }
 
@@ -507,13 +621,7 @@ function repaintLeds() {
   }
 }
 
-// Single shared rAF loop that idles completely when no lanes are animating
-function ensureLoop() {
-  if (!rafId) rafId = requestAnimationFrame(tickAnimations);
-}
-
 function tickAnimations(now) {
-  rafId = 0;
   let anyActive = false;
   for (let i = 0; i < states.length; i++) {
     const s = states[i], a = s.anim;
@@ -538,14 +646,19 @@ function tickAnimations(now) {
       if (a.holdMs > 0) {
         a.phase = 'hold';
         a.end = now + a.holdMs;
-      } else {
+        anyActive = true;
+      } else if (a.releaseMs > 0) {
         a.phase = 'release';
         a.start = now;
         a.from = a.releaseFrom;
         a.to = a.releaseTo;
         a.dur = a.releaseMs;
+        anyActive = true;
+      } else {
+        sendCC(i, a.releaseTo);
+        s.anim = null;
+        if (a.deactivateOnDone) { s.active = false; sendLed(i, false); }
       }
-      anyActive = true;
     } else {
       s.anim = null;
       if (a.deactivateOnDone) {
@@ -554,25 +667,48 @@ function tickAnimations(now) {
       }
     }
   }
-  if (anyActive) rafId = requestAnimationFrame(tickAnimations);
+  if (!anyActive) stopTimer();
 }
 
 function startAnim(i, from, to, dur, shapeName, opts) {
   const s = states[i];
   if (!s) return;
-  s.anim = {
-    phase: 'attack',
-    start: performance.now(),
-    from, to, dur,
-    shape: SHAPES[shapeName] || SHAPES.linear,
-    autoRelease: !!(opts && opts.autoRelease),
-    holdMs: opts ? opts.holdMs : 0,
-    releaseMs: opts ? opts.releaseMs : 0,
-    releaseFrom: opts ? opts.releaseFrom : to,
-    releaseTo: opts ? opts.releaseTo : from,
-    deactivateOnDone: !!(opts && opts.deactivateOnDone)
-  };
-  ensureLoop();
+  const now = performance.now();
+  const autoRelease = !!(opts && opts.autoRelease);
+  const holdMs = opts ? opts.holdMs : 0;
+  const releaseMs = opts ? opts.releaseMs : 0;
+  const releaseFrom = opts ? opts.releaseFrom : to;
+  const releaseTo = opts ? opts.releaseTo : from;
+  const deactivateOnDone = !!(opts && opts.deactivateOnDone);
+  const shape = SHAPES[shapeName] || SHAPES.linear;
+
+  // Send initial value synchronously for 0ms trigger latency and reliable fast re-attacks
+  if (dur <= 0) {
+    sendCC(i, to);
+    if (!autoRelease) {
+      s.anim = null;
+      if (deactivateOnDone) { s.active = false; sendLed(i, false); }
+      return;
+    }
+    if (holdMs > 0) {
+      s.anim = { phase: 'hold', end: now + holdMs, start: now, from: to, to, dur: 0, shape, autoRelease, holdMs, releaseMs, releaseFrom, releaseTo, deactivateOnDone };
+      startTimer();
+      return;
+    }
+    if (releaseMs > 0) {
+      s.anim = { phase: 'release', start: now, from: releaseFrom, to: releaseTo, dur: releaseMs, shape, autoRelease: false, holdMs: 0, releaseMs, releaseFrom, releaseTo, deactivateOnDone };
+      startTimer();
+      return;
+    }
+    sendCC(i, releaseTo);
+    s.anim = null;
+    if (deactivateOnDone) { s.active = false; sendLed(i, false); }
+    return;
+  }
+
+  if (opts && opts.sendStart) sendCC(i, from);
+  s.anim = { phase: 'attack', start: now, from, to, dur, shape, autoRelease, holdMs, releaseMs, releaseFrom, releaseTo, deactivateOnDone };
+  startTimer();
 }
 
 function punch(i) {
@@ -582,19 +718,20 @@ function punch(i) {
     s.toggled = !s.toggled;
     s.active = s.toggled;
     sendLed(i, s.toggled);
-    startAnim(i, s.value ?? cfg.from, s.toggled ? cfg.to : cfg.from, s.toggled ? cfg.attackMs : cfg.releaseMs, cfg.shape);
+    startAnim(i, s.rawValue ?? cfg.from, s.toggled ? cfg.to : cfg.from, s.toggled ? cfg.attackMs : cfg.releaseMs, cfg.shape);
     return;
   }
   if (cfg.mode === 'hold') {
     s.held = true;
     s.active = true;
     sendLed(i, true);
-    startAnim(i, s.value ?? cfg.from, cfg.to, cfg.attackMs, cfg.shape);
+    startAnim(i, s.rawValue ?? cfg.from, cfg.to, cfg.attackMs, cfg.shape);
     return;
   }
   s.active = true;
   sendLed(i, true);
   startAnim(i, cfg.from, cfg.to, cfg.attackMs, cfg.shape, {
+    sendStart: true,
     autoRelease: true,
     holdMs: cfg.holdMs,
     releaseMs: cfg.releaseMs,
@@ -610,7 +747,7 @@ function release(i) {
   s.held = false;
   s.active = false;
   sendLed(i, false);
-  startAnim(i, s.value ?? cfg.to, cfg.from, cfg.releaseMs, cfg.shape);
+  startAnim(i, s.rawValue ?? cfg.to, cfg.from, cfg.releaseMs, cfg.shape);
 }
 
 function setSelected(i) {
@@ -800,6 +937,7 @@ editorEl.addEventListener('click', e => {
     selectedIndex = i + 1;
     saveConfig(); renderGrid(); renderEditor();
   } else if (act === 'delete') {
+    clearLed(config.lanes[i]);
     config.lanes.splice(i, 1);
     states.splice(i, 1);
     if (learnIndex === i) learnIndex = null;
@@ -816,7 +954,10 @@ editorEl.addEventListener('change', e => {
   else if (key === 'outCC' || key === 'from' || key === 'to' || key === 'minLimit' || key === 'maxLimit') cfg[key] = clamp127(el.value);
   else if (key === 'invert') cfg.invert = el.checked;
   else if (key === 'toggleMode') cfg.mode = el.checked ? 'toggle' : 'momentary';
-  else if (key === 'ledEnabled') cfg.ledEnabled = el.checked;
+  else if (key === 'ledEnabled') {
+    cfg.ledEnabled = el.checked;
+    if (!cfg.ledEnabled) clearLed(cfg);
+  }
   else if (key === 'inactiveColor' || key === 'activeColor') cfg[key] = clamp127(el.value);
   else if (key === 'glowMin' || key === 'glowMax') cfg[key] = Math.max(0, Math.min(100, Number(el.value) || 0));
   else if (key === 'attackMs' || key === 'holdMs' || key === 'releaseMs') cfg[key] = Math.max(0, Number(el.value) || 0);
@@ -843,39 +984,52 @@ presetSelect.onchange = () => {
 function fillPorts() {
   const inputs = access ? [...access.inputs.values()] : [];
   const outputs = access ? [...access.outputs.values()] : [];
-  const opts = list => list.map(p => `<option value="${esc(p.id)}">${esc(p.name || p.id)}</option>`).join('');
+  const opts = list => '<option value="">None</option>' + list.map(p => `<option value="${esc(p.id)}">${esc(p.name || p.id)}</option>`).join('');
   inputSelect.innerHTML = opts(inputs);
   outputSelect.innerHTML = opts(outputs);
   ledOutputSelect.innerHTML = opts(outputs);
-  const pin = inputs.find(p => p.name === config.inputName) || inputs.find(p => /launchpad/i.test(p.name || '')) || inputs[0];
-  const pout = outputs.find(p => p.name === config.outputName) || outputs.find(p => /iac/i.test(p.name || '')) || outputs[0];
-  const pled = outputs.find(p => p.name === config.ledOutputName) || outputs.find(p => /launchpad/i.test(p.name || '')) || outputs[0];
-  if (pin) inputSelect.value = pin.id;
-  if (pout) outputSelect.value = pout.id;
-  if (pled) ledOutputSelect.value = pled.id;
-  bindPorts();
+  const pout = outputs.find(p => p.name === config.outputName) || outputs.find(p => /iac/i.test(p.name || '')) || outputs[0] || null;
+  const pin = inputs.find(p => p.name === config.inputName)
+    || inputs.find(p => /launchpad/i.test(p.name || ''))
+    || inputs.find(p => !pout || p.name !== pout.name)
+    || inputs[0] || null;
+  const pled = outputs.find(p => p.name === config.ledOutputName) || outputs.find(p => /launchpad/i.test(p.name || '')) || outputs[0] || null;
+  inputSelect.value = pin ? pin.id : '';
+  outputSelect.value = pout ? pout.id : '';
+  ledOutputSelect.value = pled ? pled.id : '';
+  bindPorts(false);
 }
 
-function bindPorts() {
-  if (input) input.onmidimessage = null;
-  input = access ? access.inputs.get(inputSelect.value) : null;
-  output = access ? access.outputs.get(outputSelect.value) : null;
-  ledOutput = access ? access.outputs.get(ledOutputSelect.value) : null;
+function bindPorts(persist = false) {
+  const nextIn = access && inputSelect.value ? access.inputs.get(inputSelect.value) || null : null;
+  const nextOut = access && outputSelect.value ? access.outputs.get(outputSelect.value) || null : null;
+  const nextLed = access && ledOutputSelect.value ? access.outputs.get(ledOutputSelect.value) || null : null;
+  const samePorts = input === nextIn && output === nextOut && ledOutput === nextLed;
+  if (!persist && samePorts && (!input || input.onmidimessage === onMidi)) return;
+
+  if (input && input !== nextIn) input.onmidimessage = null;
+  input = nextIn;
+  output = nextOut;
+  ledOutput = nextLed;
   const inName = input ? input.name || '' : '';
   const outName = output ? output.name || '' : '';
   const ledName = ledOutput ? ledOutput.name || '' : '';
-  if (config.inputName !== inName || config.outputName !== outName || config.ledOutputName !== ledName) {
-    config.inputName = inName; config.outputName = outName; config.ledOutputName = ledName;
+  if (persist) {
+    config.inputName = inName;
+    config.outputName = outName;
+    config.ledOutputName = ledName;
     saveConfig();
   }
   if (input) input.onmidimessage = onMidi;
   midiDot.classList.toggle('ok', !!(input || output));
-  statusEl.textContent = `In: ${inName || 'none'} · Out: ${outName || 'none'} · LED: ${ledName || 'none'}${input && output && inName === outName ? ' · Warning: same in/out port' : ''}`;
+  const proto = resolveLedProtocol();
+  statusEl.textContent = `In: ${inName || 'none'} · Out: ${outName || 'none'} · LED: ${ledName || 'none'} (${proto})${input && output && inName === outName ? ' · Warning: same in/out port' : ''}`;
   repaintLeds();
 }
 
 function onMidi(event) {
   const data = event.data;
+  if (!data || data.length < 3) return;
   const status = data[0], number = data[1], value = data[2];
   const nibble = status & 0xF0, channel = status & 0x0F;
   let type = null, pressed = false, released = false;
@@ -884,11 +1038,15 @@ function onMidi(event) {
   else if (nibble === 0xB0) { type = 'cc'; pressed = value >= 64; released = value < 64; }
   else return;
   if (learnIndex !== null && pressed) {
-    const idx = learnIndex;
-    config.lanes[idx].trigger = { type, channel, number };
+    const idx = learnIndex, cfg = config.lanes[idx], prev = cfg.trigger;
+    if (prev && (prev.type !== type || prev.channel !== channel || prev.number !== number)) {
+      clearLed(cfg, prev);
+    }
+    cfg.trigger = { type, channel, number };
     learnIndex = null;
     states[idx].ledKey = -1;
-    statusEl.textContent = `${config.lanes[idx].name} learned ${triggerLabel(config.lanes[idx].trigger)}.`;
+    states[idx].ccDown = type === 'cc';
+    statusEl.textContent = `${cfg.name} learned ${triggerLabel(cfg.trigger)}.`;
     saveConfig(); setSelected(idx); renderGrid(); renderEditor(); sendLed(idx, false);
     return;
   }
@@ -896,11 +1054,23 @@ function onMidi(event) {
   for (let i = 0; i < lanes.length; i++) {
     const t = lanes[i].trigger;
     if (!t || t.type !== type || t.channel !== channel || t.number !== number) continue;
-    if (pressed) punch(i);
-    if (released) release(i);
+    if (type === 'cc') {
+      const s = states[i];
+      if (pressed && !s.ccDown) { s.ccDown = true; punch(i); }
+      else if (released && s.ccDown) { s.ccDown = false; release(i); }
+    } else {
+      if (pressed) punch(i);
+      if (released) release(i);
+    }
   }
 }
 
+document.addEventListener('visibilitychange', () => {
+  if (!document.hidden) {
+    for (let i = 0; i < states.length; i++) if (states[i].value != null) states[i].dirty = true;
+    if (!meterRaf) meterRaf = requestAnimationFrame(flushMeters);
+  }
+});
 document.addEventListener('click', e => {
   document.querySelectorAll('details.menu[open]').forEach(d => { if (!d.contains(e.target)) d.open = false; });
 });
@@ -912,15 +1082,16 @@ $('addBinding').onclick = () => {
   states.push(makeState());
   saveConfig(); renderGrid(); openEditor(config.lanes.length - 1);
 };
-inputSelect.onchange = bindPorts;
-outputSelect.onchange = bindPorts;
-ledOutputSelect.onchange = bindPorts;
+inputSelect.onchange = () => bindPorts(true);
+outputSelect.onchange = () => bindPorts(true);
+ledOutputSelect.onchange = () => bindPorts(true);
+ledProtocolSelect.onchange = () => { config.ledProtocol = ledProtocolSelect.value; saveConfig(); repaintLeds(); };
 $('repaintLeds').onclick = repaintLeds;
 $('connect').onclick = async () => {
   try {
     if (!navigator.requestMIDIAccess) throw new Error('Web MIDI unavailable in this browser/context.');
     access = await navigator.requestMIDIAccess({ sysex: true });
-    access.onstatechange = fillPorts;
+    access.onstatechange = () => { clearTimeout(portTimer); portTimer = setTimeout(fillPorts, 100); };
     fillPorts();
   } catch (err) {
     statusEl.textContent = `Connection failed: ${err.message}`;
@@ -943,6 +1114,7 @@ $('importConfig').onchange = async event => {
     if (!Array.isArray(p.lanes)) throw new Error('No lanes array.');
     config = { ...config, ...p, lanes: p.lanes.map((b, i) => ({ ...defaultBinding(i), ...b })) };
     states = config.lanes.map(makeState);
+    ledProtocolSelect.value = config.ledProtocol || 'auto';
     selectedIndex = config.lanes.length ? 0 : -1;
     saveConfig(); renderGrid(); renderEditor(); fillPorts();
     statusEl.textContent = `Imported ${config.lanes.length} binding(s).`;
