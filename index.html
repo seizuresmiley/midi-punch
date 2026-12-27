@@ -110,6 +110,7 @@
     font-size: 11px;
     color: var(--muted);
   }
+  .menu-panel label.check { flex-direction: row; align-items: center; gap: 6px; font-size: 12px; color: var(--text); cursor: pointer; }
   .menu-panel select, .menu-panel button, .menu-panel .file-btn { width: 100%; text-align: left; }
   .menu-row { display: flex; gap: 6px; }
   .menu-row > * { flex: 1; text-align: center !important; }
@@ -323,6 +324,7 @@
         <option value="generic">Generic (Note/CC only)</option>
       </select></label>
       <label>LED brightness floor % <input id="ledFloorInput" type="number" min="0" max="100" value="0"></label>
+      <label class="check"><input id="ledOnlyToggle" type="checkbox"> LED only (no MIDI out)</label>
     </div>
   </details>
   <details class="menu" id="configMenu">
@@ -397,7 +399,7 @@ const PRESETS = [
 ];
 
 const defaultBinding = i => ({
-  type: 'cc', name: `Punch ${i + 1}`, trigger: null, outChannel: 0, outCC: Math.min(127, 20 + i), outNote: Math.min(127, 36 + i),
+  type: 'cc', name: `Punch ${i + 1}`, trigger: null, sendMidi: true, outChannel: 0, outCC: Math.min(127, 20 + i), outNote: Math.min(127, 36 + i),
   from: 0, to: 127, minLimit: 0, maxLimit: 127, invert: false,
   attackMs: 35, holdMs: 90, releaseMs: 420, shape: 'easeOut', mode: 'momentary',
   ledEnabled: true, inactiveColor: 1, activeColor: 21, ledMode: 'value',
@@ -407,7 +409,7 @@ const defaultBinding = i => ({
 const $ = id => document.getElementById(id);
 const statusEl = $('status'), gridEl = $('bindingGrid'), editorEl = $('editor');
 const inputSelect = $('inputSelect'), outputSelect = $('outputSelect'), ledOutputSelect = $('ledOutputSelect');
-const ledProtocolSelect = $('ledProtocolSelect'), ledFloorInput = $('ledFloorInput');
+const ledProtocolSelect = $('ledProtocolSelect'), ledFloorInput = $('ledFloorInput'), ledOnlyToggle = $('ledOnlyToggle');
 const editorDialog = $('editorDialog'), editorTitle = $('editorTitle'), presetSelect = $('presetSelect');
 const curveCanvas = $('curve'), curveCtx = curveCanvas.getContext('2d'), curveLabel = $('curveLabel');
 const curveMeta = curveLabel.parentElement;
@@ -429,7 +431,7 @@ const LP_SYSEX = {
   pro_mk3:  { dev: 0x0E, bits: 7 }
 };
 
-let config = { lanes: [], inputName: '', outputName: '', ledOutputName: '', ledProtocol: 'auto', ledFloor: 0 };
+let config = { lanes: [], inputName: '', outputName: '', ledOutputName: '', ledProtocol: 'auto', ledFloor: 0, ledOnly: false };
 let states = [];   // Parallel runtime state per lane
 let meterEls = []; // Cached DOM refs per lane: { cell, ring, val }
 let access = null, input = null, output = null, ledOutput = null;
@@ -476,6 +478,7 @@ function loadConfig() {
   } catch (_) {}
   ledProtocolSelect.value = config.ledProtocol || 'auto';
   ledFloorInput.value = String(config.ledFloor ?? 0);
+  ledOnlyToggle.checked = !!config.ledOnly;
 }
 function saveConfig() { localStorage.setItem(STORAGE_KEY, JSON.stringify(config)); }
 function ensureSelection() { selectedIndex = config.lanes.length ? Math.max(0, Math.min(selectedIndex, config.lanes.length - 1)) : -1; }
@@ -657,7 +660,7 @@ function sendCC(i, rawValue) {
   s.value = v;
   scheduleMeter(i);
   sendLed(i);
-  if (output) {
+  if (output && !config.ledOnly && cfg.sendMidi !== false) {
     midiMsg3[0] = 0xB0 + cfg.outChannel;
     midiMsg3[1] = cfg.outCC;
     midiMsg3[2] = v;
@@ -776,7 +779,7 @@ function punch(i) {
     s.rawValue = s.value;
     scheduleMeter(i);
     sendLed(i, s.toggled);
-    if (output) {
+    if (output && !config.ledOnly && cfg.sendMidi !== false) {
       midiMsg3[0] = (s.toggled ? 0x90 : 0x80) + cfg.outChannel;
       midiMsg3[1] = clamp127(cfg.outNote ?? cfg.outCC);
       midiMsg3[2] = s.toggled ? 127 : 0;
@@ -861,7 +864,8 @@ function drawCurve() {
     px === 0 ? curveCtx.moveTo(x, y) : curveCtx.lineTo(x, y);
   }
   curveCtx.stroke();
-  curveLabel.textContent = `CC ${cfg.outCC} ch ${cfg.outChannel + 1} · ${cfg.from}→${cfg.to}${cfg.invert ? ' inv' : ''} · ${cfg.minLimit ?? 0}-${cfg.maxLimit ?? 127} · ${cfg.attackMs}/${cfg.holdMs}/${cfg.releaseMs}ms · ${cfg.shape} · ${cfg.mode}`;
+  const target = (config.ledOnly || cfg.sendMidi === false) ? 'LED only' : `CC ${cfg.outCC} ch ${cfg.outChannel + 1}`;
+  curveLabel.textContent = `${target} · ${cfg.from}→${cfg.to}${cfg.invert ? ' inv' : ''} · ${cfg.minLimit ?? 0}-${cfg.maxLimit ?? 127} · ${cfg.attackMs}/${cfg.holdMs}/${cfg.releaseMs}ms · ${cfg.shape} · ${cfg.mode}`;
 }
 
 function renderGrid() {
@@ -877,9 +881,10 @@ function renderGrid() {
     const v = isBtn ? (s && s.toggled ? 127 : 0) : (s && s.value != null ? s.value : 0);
     const inside = cfg.trigger ? cfg.trigger.number : '—';
     const dash = `${((v / 127) * GAUGE_ARC).toFixed(1)} ${GAUGE_CIRC_STR}`;
-    const meta = isBtn
-      ? `Note ${cfg.outNote ?? cfg.outCC} · <span class="val">${s && s.toggled ? 'ON' : 'OFF'}</span>`
-      : `CC ${cfg.outCC} · <span class="val">${s && s.value != null ? v : '-'}</span>`;
+    const ledOnly = config.ledOnly || cfg.sendMidi === false;
+    const prefix = ledOnly ? 'LED' : (isBtn ? `Note ${cfg.outNote ?? cfg.outCC}` : `CC ${cfg.outCC}`);
+    const valStr = isBtn ? (s && s.toggled ? 'ON' : 'OFF') : (s && s.value != null ? v : '-');
+    const meta = `${prefix} · <span class="val">${valStr}</span>`;
     return `<div class="cell${i === selectedIndex ? ' selected' : ''}" data-cell="${i}" title="Click to trigger · Right-click to edit">
       <button class="cell-edit" data-edit="${i}" title="Edit binding">⋯</button>
       <div class="gauge">
@@ -909,7 +914,7 @@ function renderEditor() {
     return;
   }
   if (!editorDialog.open) return;
-  const cfg = config.lanes[selectedIndex], isBtn = cfg.type === 'button';
+  const cfg = config.lanes[selectedIndex], isBtn = cfg.type === 'button', sends = cfg.sendMidi !== false;
   editorTitle.textContent = cfg.name;
   editorEl.innerHTML = `
     <div class="editor-actions">
@@ -922,11 +927,12 @@ function renderEditor() {
     <div class="form-grid" style="margin-top:8px">
       <label>Name <input data-key="name" value="${esc(cfg.name)}"></label>
       <label>Type <select data-key="type"><option value="cc"${!isBtn ? ' selected' : ''}>CC curve</option><option value="button"${isBtn ? ' selected' : ''}>Toggle button (Note)</option></select></label>
-      <label>Out channel <input data-key="outChannelDisplay" type="number" min="1" max="16" value="${cfg.outChannel + 1}"></label>
+      <label class="check"><input data-key="sendMidi" type="checkbox"${sends ? ' checked' : ''}> Send MIDI</label>
+      ${sends ? `<label>Out channel <input data-key="outChannelDisplay" type="number" min="1" max="16" value="${cfg.outChannel + 1}"></label>
       ${isBtn
         ? `<label>Out note <input data-key="outNote" type="number" min="0" max="127" value="${cfg.outNote ?? cfg.outCC}"></label>`
-        : `<label>Out CC <input data-key="outCC" type="number" min="0" max="127" value="${cfg.outCC}"></label>
-      <label>Mode <select data-key="mode">${['momentary','hold','toggle'].map(s => `<option${s === cfg.mode ? ' selected' : ''}>${s}</option>`).join('')}</select></label>
+        : `<label>Out CC <input data-key="outCC" type="number" min="0" max="127" value="${cfg.outCC}"></label>`}` : ''}
+      ${isBtn ? '' : `<label>Mode <select data-key="mode">${['momentary','hold','toggle'].map(s => `<option${s === cfg.mode ? ' selected' : ''}>${s}</option>`).join('')}</select></label>
       <label>From <input data-key="from" type="number" min="0" max="127" value="${cfg.from}"></label>
       <label>To <input data-key="to" type="number" min="0" max="127" value="${cfg.to}"></label>
       <label>Curve <select data-key="shape">${Object.keys(SHAPES).map(s => `<option${s === cfg.shape ? ' selected' : ''}>${s}</option>`).join('')}</select></label>
@@ -1041,6 +1047,7 @@ editorEl.addEventListener('change', e => {
   if (key === 'outChannelDisplay') cfg.outChannel = Math.max(0, Math.min(15, Number(el.value) - 1 || 0));
   else if (key === 'outCC' || key === 'outNote' || key === 'from' || key === 'to' || key === 'minLimit' || key === 'maxLimit') cfg[key] = clamp127(el.value);
   else if (key === 'invert') cfg.invert = el.checked;
+  else if (key === 'sendMidi') cfg.sendMidi = el.checked;
   else if (key === 'toggleMode') cfg.mode = el.checked ? 'toggle' : 'momentary';
   else if (key === 'ledEnabled') {
     cfg.ledEnabled = el.checked;
@@ -1057,8 +1064,8 @@ editorEl.addEventListener('change', e => {
   if (key === 'type') states[selectedIndex].anim = null;
   states[selectedIndex].ledKey = -1;
   saveConfig();
-  if (key === 'name' || key === 'outCC' || key === 'outNote' || key === 'type') renderGrid();
-  if (key === 'mode' || key === 'toggleMode' || key === 'name' || key === 'type') renderEditor();
+  if (key === 'name' || key === 'outCC' || key === 'outNote' || key === 'type' || key === 'sendMidi') renderGrid();
+  if (key === 'mode' || key === 'toggleMode' || key === 'name' || key === 'type' || key === 'sendMidi') renderEditor();
   else drawCurve();
   sendLed(selectedIndex);
 });
@@ -1114,10 +1121,19 @@ function bindPorts(persist = false) {
     saveConfig();
   }
   if (input) input.onmidimessage = onMidi;
-  midiDot.classList.toggle('ok', !!(input || output));
-  const proto = resolveLedProtocol();
-  statusEl.textContent = `In: ${inName || 'none'} · Out: ${outName || 'none'} · LED: ${ledName || 'none'} (${proto})${input && output && inName === outName ? ' · Warning: same in/out port' : ''}`;
+  midiDot.classList.toggle('ok', !!(input || output || ledOutput));
+  updatePortStatus();
   repaintLeds();
+}
+
+function updatePortStatus() {
+  const inName = input ? input.name || '' : '';
+  const outName = output ? output.name || '' : '';
+  const ledName = ledOutput ? ledOutput.name || '' : '';
+  const proto = resolveLedProtocol();
+  const outLabel = config.ledOnly ? 'muted (LED only)' : (outName || 'none');
+  const warn = !config.ledOnly && input && output && inName === outName ? ' · Warning: same in/out port' : '';
+  statusEl.textContent = `In: ${inName || 'none'} · Out: ${outLabel} · LED: ${ledName || 'none'} (${proto})${warn}`;
 }
 
 function onMidi(event) {
@@ -1185,6 +1201,13 @@ ledFloorInput.onchange = () => {
   saveConfig();
   repaintLeds();
 };
+ledOnlyToggle.onchange = () => {
+  config.ledOnly = ledOnlyToggle.checked;
+  saveConfig();
+  renderGrid();
+  drawCurve();
+  if (access) updatePortStatus();
+};
 $('repaintLeds').onclick = repaintLeds;
 $('connect').onclick = async () => {
   try {
@@ -1215,6 +1238,7 @@ $('importConfig').onchange = async event => {
     states = config.lanes.map(makeState);
     ledProtocolSelect.value = config.ledProtocol || 'auto';
     ledFloorInput.value = String(config.ledFloor ?? 0);
+    ledOnlyToggle.checked = !!config.ledOnly;
     selectedIndex = config.lanes.length ? 0 : -1;
     saveConfig(); renderGrid(); renderEditor(); fillPorts();
     statusEl.textContent = `Imported ${config.lanes.length} binding(s).`;
