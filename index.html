@@ -5,52 +5,375 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>MIDI Punch</title>
 <style>
-  body { font-family:system-ui,sans-serif; margin:20px; background:#111; color:#eee; }
-  button,input,select { font:inherit; }
-  .row { display:flex; gap:10px; align-items:center; flex-wrap:wrap; margin:10px 0; }
-  .muted { color:#aaa; }
-  .gridwrap { display:grid; grid-template-columns:repeat(auto-fill,minmax(118px,1fr)); gap:12px; margin:14px 0; }
-  .cell { border:1px solid #444; border-radius:12px; background:#181818; padding:10px 6px 8px; text-align:center; cursor:pointer; user-select:none; }
-  .cell:hover { border-color:#888; }
-  .cell.selected { border-color:#fff; background:#243447; }
-  .gauge { position:relative; width:82px; height:70px; margin:0 auto 6px; }
-  .ring { position:absolute; inset:0; border-radius:50%; clip-path:inset(0 0 18% 0); background:conic-gradient(from 225deg,#6cf 0deg,#333 0deg 270deg,transparent 270deg); }
-  .hole { position:absolute; inset:11px; border-radius:50%; clip-path:inset(0 0 18% 0); background:#181818; display:flex; align-items:center; justify-content:center; font-size:24px; font-weight:700; padding-bottom:12px; box-sizing:border-box; }
-  .cell.selected .hole { background:#243447; }
-  .cell .name { font-weight:600; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
-  .cell .meta { color:#aaa; font-size:12px; line-height:1.35; }
-  .empty { border:1px dashed #555; border-radius:12px; padding:28px; text-align:center; color:#aaa; }
-  .editor { border:1px solid #444; border-radius:10px; padding:14px; background:#181818; }
-  .grid { display:grid; grid-template-columns:repeat(auto-fit,minmax(150px,1fr)); gap:10px; }
-  label { display:block; color:#ccc; }
-  label input,label select { display:block; margin-top:4px; width:100%; box-sizing:border-box; }
-  canvas { background:#181818; border:1px solid #444; border-radius:10px; max-width:100%; }
-  .small { font-size:13px; padding:2px 7px; }
+  :root {
+    --bg: #0f1012;
+    --surface: #17191c;
+    --surface-hover: #1f2227;
+    --border: #2b2f36;
+    --border-strong: #444b57;
+    --text: #e6edf3;
+    --muted: #8b949e;
+    --accent: #4c9aff;
+    --ok: #3fb950;
+    --danger: #e5534b;
+  }
+  * { box-sizing: border-box; }
+  html, body { height: 100%; }
+  body {
+    margin: 0;
+    background: var(--bg);
+    color: var(--text);
+    font: 13px/1.4 system-ui, -apple-system, sans-serif;
+    display: flex;
+    flex-direction: column;
+  }
+  button, input, select {
+    font: inherit;
+    color: var(--text);
+    background: var(--bg);
+    border: 1px solid var(--border);
+    border-radius: 4px;
+    padding: 4px 8px;
+  }
+  button {
+    background: var(--surface-hover);
+    cursor: pointer;
+    white-space: nowrap;
+  }
+  button:hover { border-color: var(--border-strong); background: #262a31; }
+  button.primary { border-color: var(--accent); color: #fff; background: #1c3554; }
+  button.primary:hover { background: #24456e; }
+  button.danger:hover { border-color: var(--danger); color: var(--danger); }
+  input[type="checkbox"] { width: auto; accent-color: var(--accent); margin: 0; }
+  input[type="color"] { padding: 1px 2px; height: 26px; cursor: pointer; }
+  input[type="file"] { display: none; }
+
+  .topbar {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    padding: 6px 10px;
+    background: var(--surface);
+    border-bottom: 1px solid var(--border);
+    flex-wrap: wrap;
+  }
+  .brand {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    font-weight: 600;
+    font-size: 13px;
+    letter-spacing: 0.01em;
+    margin-right: auto;
+  }
+  .dot {
+    width: 7px;
+    height: 7px;
+    border-radius: 50%;
+    background: var(--muted);
+    display: inline-block;
+  }
+  .dot.ok { background: var(--ok); }
+  .count { color: var(--muted); font-size: 12px; font-variant-numeric: tabular-nums; margin-right: 4px; }
+
+  .menu { position: relative; }
+  .menu > summary {
+    list-style: none;
+    background: var(--surface-hover);
+    border: 1px solid var(--border);
+    border-radius: 4px;
+    padding: 4px 8px;
+    cursor: pointer;
+    user-select: none;
+  }
+  .menu > summary::-webkit-details-marker { display: none; }
+  .menu > summary:hover, .menu[open] > summary { border-color: var(--border-strong); }
+  .menu-panel {
+    position: absolute;
+    right: 0;
+    top: calc(100% + 4px);
+    z-index: 20;
+    min-width: 220px;
+    max-width: calc(100vw - 20px);
+    background: var(--surface);
+    border: 1px solid var(--border-strong);
+    border-radius: 6px;
+    padding: 10px;
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+  }
+  .menu-panel label {
+    display: flex;
+    flex-direction: column;
+    gap: 3px;
+    font-size: 11px;
+    color: var(--muted);
+  }
+  .menu-panel select, .menu-panel button, .menu-panel .file-btn { width: 100%; text-align: left; }
+  .menu-row { display: flex; gap: 6px; }
+  .menu-row > * { flex: 1; text-align: center !important; }
+  .file-btn {
+    display: block;
+    background: var(--surface-hover);
+    border: 1px solid var(--border);
+    border-radius: 4px;
+    padding: 4px 8px;
+    color: var(--text);
+    cursor: pointer;
+    font-size: 13px;
+  }
+  .file-btn:hover { border-color: var(--border-strong); background: #262a31; }
+  .menu-note { font-size: 11px; color: var(--muted); line-height: 1.35; }
+
+  main {
+    flex: 1;
+    overflow: auto;
+    padding: 10px;
+  }
+  .gridwrap {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(96px, 1fr));
+    gap: 8px;
+  }
+  .cell {
+    position: relative;
+    border: 1px solid var(--border);
+    border-radius: 6px;
+    background: var(--surface);
+    padding: 8px 6px 6px;
+    text-align: center;
+    cursor: pointer;
+    user-select: none;
+  }
+  .cell:hover { border-color: var(--border-strong); background: var(--surface-hover); }
+  .cell.selected { border-color: var(--accent); }
+  .cell-edit {
+    position: absolute;
+    top: 3px;
+    right: 3px;
+    padding: 1px 4px;
+    font-size: 11px;
+    line-height: 1.2;
+    color: var(--muted);
+    background: transparent;
+    border-color: transparent;
+    opacity: 0;
+  }
+  .cell:hover .cell-edit, .cell.selected .cell-edit, .cell-edit:focus { opacity: 1; }
+  .cell-edit:hover { color: var(--text); border-color: var(--border-strong); background: var(--bg); }
+
+  .gauge {
+    position: relative;
+    width: 64px;
+    height: 54px;
+    margin: 0 auto 4px;
+  }
+  .gauge svg { display: block; width: 64px; height: 54px; }
+  .gauge-track { fill: none; stroke: #2b2f36; stroke-width: 6; stroke-linecap: butt; }
+  .gauge-fill { fill: none; stroke: var(--accent); stroke-width: 6; stroke-linecap: butt; }
+  .gauge-num {
+    position: absolute;
+    inset: 0;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    padding-top: 2px;
+    font-size: 17px;
+    font-weight: 700;
+    font-variant-numeric: tabular-nums;
+  }
+  .cell .name {
+    font-size: 12px;
+    font-weight: 600;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .cell .meta {
+    color: var(--muted);
+    font-size: 11px;
+    line-height: 1.3;
+    font-variant-numeric: tabular-nums;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .empty {
+    grid-column: 1 / -1;
+    border: 1px dashed var(--border-strong);
+    border-radius: 6px;
+    padding: 28px 16px;
+    text-align: center;
+    color: var(--muted);
+  }
+
+  .statusbar {
+    padding: 4px 10px;
+    background: var(--surface);
+    border-top: 1px solid var(--border);
+    color: var(--muted);
+    font-size: 11px;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  dialog.editor-dialog {
+    background: var(--surface);
+    color: var(--text);
+    border: 1px solid var(--border-strong);
+    border-radius: 6px;
+    padding: 0;
+    width: min(520px, calc(100vw - 20px));
+    max-height: calc(100vh - 20px);
+    overflow: hidden;
+  }
+  dialog.editor-dialog::backdrop { background: rgba(0, 0, 0, 0.65); }
+  .dialog-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    padding: 8px 12px;
+    border-bottom: 1px solid var(--border);
+    background: var(--bg);
+  }
+  .dialog-head h2 { margin: 0; font-size: 13px; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .dialog-body {
+    padding: 10px 12px 12px;
+    overflow: auto;
+    max-height: calc(100vh - 70px);
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+  }
+  .editor-actions {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    flex-wrap: wrap;
+  }
+  .editor-actions .trigger-tag {
+    margin-right: auto;
+    font-size: 12px;
+    color: var(--muted);
+    font-variant-numeric: tabular-nums;
+  }
+  .editor-actions .trigger-tag strong { color: var(--text); }
+  canvas#curve {
+    width: 100%;
+    height: 110px;
+    background: var(--bg);
+    border: 1px solid var(--border);
+    border-radius: 4px;
+    display: block;
+  }
+  .curve-meta {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    flex-wrap: wrap;
+  }
+  .curve-label {
+    margin: 0;
+    font-size: 11px;
+    color: var(--muted);
+    font-variant-numeric: tabular-nums;
+  }
+  .form-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(110px, 1fr));
+    gap: 8px;
+  }
+  .form-grid label {
+    display: flex;
+    flex-direction: column;
+    gap: 3px;
+    font-size: 11px;
+    color: var(--muted);
+  }
+  .form-grid label.check {
+    flex-direction: row;
+    align-items: center;
+    gap: 6px;
+    color: var(--text);
+    padding-top: 16px;
+  }
+  .form-grid input, .form-grid select { width: 100%; }
+  .section-box {
+    border: 1px solid var(--border);
+    border-radius: 4px;
+    padding: 6px 8px;
+    background: var(--bg);
+  }
+  .section-box > summary {
+    cursor: pointer;
+    font-size: 12px;
+    font-weight: 600;
+    color: var(--muted);
+    user-select: none;
+  }
+  .section-box[open] > summary { margin-bottom: 8px; color: var(--text); }
 </style>
 </head>
 <body>
-<h1>MIDI Punch</h1>
-<div class="row">
-  <button id="connect">Connect MIDI</button>
-  <label>Input <select id="inputSelect"></select></label>
-  <label>Output <select id="outputSelect"></select></label>
-  <label>LED output <select id="ledOutputSelect"></select></label>
-  <button id="repaintLeds">Repaint LEDs</button>
-  <span id="status">Not connected. Use Helium/Chromium over HTTPS or localhost.</span>
-</div>
-<div class="row">
-  <button id="addBinding">Add binding</button>
-  <button id="exportConfig">Export config JSON</button>
-  <label>Import config <input type="file" id="importConfig" accept="application/json,.json"></label>
-  <span class="muted" id="bindingCount"></span>
+<header class="topbar">
+  <div class="brand">
+    <span class="dot" id="midiDot"></span>
+    <span>MIDI Punch</span>
   </div>
-<div class="gridwrap" id="bindingGrid"></div>
-<canvas id="curve" width="720" height="200"></canvas>
-<p class="muted" id="curveLabel"></p>
-<div class="row" id="presets"></div>
-<div class="editor" id="editor"></div>
+  <span class="count" id="bindingCount"></span>
+  <button id="addBinding" class="primary" title="Add binding">+ Add</button>
+  <details class="menu" id="midiMenu">
+    <summary>MIDI</summary>
+    <div class="menu-panel">
+      <div class="menu-row">
+        <button id="connect" class="primary">Connect</button>
+        <button id="repaintLeds">Repaint LEDs</button>
+      </div>
+      <label>Input <select id="inputSelect"></select></label>
+      <label>Output <select id="outputSelect"></select></label>
+      <label>LED output <select id="ledOutputSelect"></select></label>
+    </div>
+  </details>
+  <details class="menu" id="configMenu">
+    <summary>Menu</summary>
+    <div class="menu-panel">
+      <button id="exportConfig">Export config JSON</button>
+      <label class="file-btn">Import config JSON<input type="file" id="importConfig" accept="application/json,.json"></label>
+      <div class="menu-note">Click pad to trigger.<br>Right-click pad (or click ⋯) to edit.</div>
+    </div>
+  </details>
+</header>
+
+<main>
+  <div class="gridwrap" id="bindingGrid"></div>
+</main>
+
+<footer class="statusbar" id="status">Not connected. Open MIDI menu to connect.</footer>
+
+<dialog class="editor-dialog" id="editorDialog">
+  <div class="dialog-head">
+    <h2 id="editorTitle">Edit binding</h2>
+    <button id="closeEditor" title="Close (Esc)">✕</button>
+  </div>
+  <div class="dialog-body">
+    <canvas id="curve" width="480" height="110"></canvas>
+    <div class="curve-meta">
+      <p class="curve-label" id="curveLabel"></p>
+      <select id="presetSelect" aria-label="Apply preset"></select>
+    </div>
+    <div id="editor"></div>
+  </div>
+</dialog>
+
 <script>
 const STORAGE_KEY = 'midiPunch.v2';
+const GAUGE_R = 24;
+const GAUGE_CIRC = 2 * Math.PI * GAUGE_R;
+const GAUGE_ARC = GAUGE_CIRC * 0.75;
 const SHAPES = {
   linear:x=>x,
   easeOut:x=>1-Math.pow(1-x,3),
@@ -62,12 +385,12 @@ const SHAPES = {
 };
 const defaultBinding = i => ({name:`Punch ${i+1}`,trigger:null,outChannel:0,outCC:20+i,from:0,to:127,minLimit:0,maxLimit:127,invert:false,attackMs:35,holdMs:90,releaseMs:420,shape:'easeOut',mode:'momentary',ledEnabled:true,inactiveColor:1,activeColor:21,ledMode:'value',glowColor:'#00ff66',glowMin:4,glowMax:100});
 let config = {lanes:[],inputName:'',outputName:'',ledOutputName:''};
-let access=null,input=null,output=null,ledOutput=null,learnIndex=null,selectedIndex=0;
+let access=null,input=null,output=null,ledOutput=null,learnIndex=null,selectedIndex=-1;
 const animations=new Map(), stateByIndex=new Map();
 const $=id=>document.getElementById(id);
 const statusEl=$('status'), inputSelect=$('inputSelect'), outputSelect=$('outputSelect'), ledOutputSelect=$('ledOutputSelect');
+const editorDialog=$('editorDialog'), presetSelect=$('presetSelect'), midiDot=$('midiDot');
 const LED_COLORS=[[0,'Off'],[1,'Dark grey'],[2,'Grey'],[3,'White'],[5,'Red'],[6,'Dim red'],[9,'Orange'],[13,'Yellow'],[21,'Green'],[22,'Dim green'],[37,'Light blue'],[45,'Blue'],[46,'Dim blue'],[53,'Pink'],[81,'Purple'],[90,'Cyan']];
-
 
 const PRESETS = [
   ['Instant punch',{from:0,to:127,minLimit:0,maxLimit:127,invert:false,attackMs:10,holdMs:70,releaseMs:260,shape:'snap',mode:'momentary'}],
@@ -81,14 +404,17 @@ const PRESETS = [
   ['Long fade',{from:0,to:127,minLimit:0,maxLimit:127,invert:false,attackMs:2200,holdMs:0,releaseMs:2200,shape:'easeInOut',mode:'toggle'}],
   ['Half punch',{from:0,to:127,minLimit:0,maxLimit:64,invert:false,attackMs:35,holdMs:90,releaseMs:420,shape:'easeOut',mode:'momentary'}]
 ];
+
 function renderPresets(){
-  $('presets').innerHTML='<strong>Preset curves:</strong>'+PRESETS.map(([name],i)=>`<button class="small" data-preset="${i}">${name}</button>`).join('');
-  document.querySelectorAll('[data-preset]').forEach(btn=>btn.onclick=()=>{
-    if(selectedIndex<0){statusEl.textContent='Add a binding before applying a preset.';return;}const [name,preset]=PRESETS[Number(btn.dataset.preset)];
+  presetSelect.innerHTML='<option value="">Preset curves…</option>'+PRESETS.map(([name],i)=>`<option value="${i}">${name}</option>`).join('');
+  presetSelect.onchange=()=>{
+    if(presetSelect.value===''||selectedIndex<0)return;
+    const [name,preset]=PRESETS[Number(presetSelect.value)];
     Object.assign(config.lanes[selectedIndex],JSON.parse(JSON.stringify(preset)));
+    presetSelect.value='';
     saveConfig();render();
-    statusEl.textContent=`Applied preset ${name} to ${config.lanes[selectedIndex].name}. Trigger/output CC unchanged.`;
-  });
+    statusEl.textContent=`Applied preset ${name} to ${config.lanes[selectedIndex].name}.`;
+  };
 }
 
 function loadConfig(){try{const p=JSON.parse(localStorage.getItem(STORAGE_KEY)||'null');if(p&&Array.isArray(p.lanes)){config={...config,...p,lanes:p.lanes.map((b,i)=>({...defaultBinding(i),...b}))};}}catch(_){}}
@@ -122,64 +448,115 @@ function repaintLeds(){config.lanes.forEach((_,i)=>{const s=stateByIndex.get(i);
 function setActive(i,active){const s=stateByIndex.get(i)||{};s.active=active;stateByIndex.set(i,s);sendLed(i,active);}
 function punch(i){const cfg=config.lanes[i],s=stateByIndex.get(i)||{};if(cfg.mode==='toggle'){s.toggled=!s.toggled;s.active=s.toggled;stateByIndex.set(i,s);sendLed(i,s.toggled);animateValue(i,s.value??cfg.from,s.toggled?cfg.to:cfg.from,s.toggled?cfg.attackMs:cfg.releaseMs,cfg.shape);return;}if(cfg.mode==='hold'){s.held=true;s.active=true;stateByIndex.set(i,s);sendLed(i,true);animateValue(i,s.value??cfg.from,cfg.to,cfg.attackMs,cfg.shape);return;}setActive(i,true);animateValue(i,cfg.from,cfg.to,cfg.attackMs,cfg.shape,()=>setTimeout(()=>animateValue(i,cfg.to,cfg.from,cfg.releaseMs,cfg.shape,()=>setActive(i,false)),cfg.holdMs));}
 function release(i){const cfg=config.lanes[i],s=stateByIndex.get(i)||{};if(cfg.mode!=='hold'||!s.held)return;s.held=false;s.active=false;stateByIndex.set(i,s);sendLed(i,false);animateValue(i,s.value??cfg.to,cfg.from,cfg.releaseMs,cfg.shape);}
-function updateMeter(i,v){const ring=$(`ring-${i}`),t=$(`value-${i}`);if(ring)ring.style.background=`conic-gradient(from 225deg,#6cf ${v/127*270}deg,#333 ${v/127*270}deg 270deg,transparent 270deg)`;if(t)t.textContent=String(v);}
-function drawCurve(){ensureSelection();const ctx0=$('curve').getContext('2d');if(selectedIndex<0){ctx0.clearRect(0,0,$('curve').width,$('curve').height);$('curveLabel').textContent='No bindings yet. Add one, then right-click its circle to edit.';return;}const cfg=config.lanes[selectedIndex],ctx=$('curve').getContext('2d'),w=$('curve').width,h=$('curve').height,pad=24,total=Math.max(1,cfg.attackMs+cfg.holdMs+cfg.releaseMs),shape=SHAPES[cfg.shape]||SHAPES.linear;ctx.clearRect(0,0,w,h);ctx.strokeStyle='#444';ctx.beginPath();ctx.moveTo(pad,pad);ctx.lineTo(pad,h-pad);ctx.lineTo(w-pad,h-pad);ctx.stroke();ctx.strokeStyle='#6cf';ctx.lineWidth=3;ctx.beginPath();for(let px=0;px<=w-pad*2;px++){const t=px/(w-pad*2)*total;let v;if(t<cfg.attackMs)v=cfg.from+(cfg.to-cfg.from)*shape(cfg.attackMs?t/cfg.attackMs:1);else if(t<cfg.attackMs+cfg.holdMs)v=cfg.to;else v=cfg.to+(cfg.from-cfg.to)*shape(cfg.releaseMs?(t-cfg.attackMs-cfg.holdMs)/cfg.releaseMs:1);const x=pad+px,y=h-pad-(effectiveValue(selectedIndex,v)/127)*(h-pad*2);px===0?ctx.moveTo(x,y):ctx.lineTo(x,y);}ctx.stroke();$('curveLabel').textContent=`${cfg.name}: ${triggerLabel(cfg.trigger)} → CC ${cfg.outCC} ch ${cfg.outChannel+1}, ${cfg.from} → ${cfg.to}${cfg.invert?' inverted':''}, hard limit ${cfg.minLimit??0}-${cfg.maxLimit??127}, ${cfg.attackMs}+${cfg.holdMs}+${cfg.releaseMs}ms, ${cfg.shape}, ${cfg.mode}.`;}
+function gaugeDash(v){return `${((v/127)*GAUGE_ARC).toFixed(1)} ${GAUGE_CIRC.toFixed(1)}`;}
+function updateMeter(i,v){const ring=$(`ring-${i}`),t=$(`value-${i}`);if(ring)ring.setAttribute('stroke-dasharray',gaugeDash(v));if(t)t.textContent=String(v);}
+
+function openEditor(i){
+  selectedIndex=i;
+  render();
+  if(!editorDialog.open)editorDialog.showModal();
+}
+
+function drawCurve(){
+  ensureSelection();
+  const canvas=$('curve'),ctx=canvas.getContext('2d'),w=canvas.width,h=canvas.height;
+  ctx.clearRect(0,0,w,h);
+  if(selectedIndex<0){$('curveLabel').textContent='';return;}
+  const cfg=config.lanes[selectedIndex],pad=14,total=Math.max(1,cfg.attackMs+cfg.holdMs+cfg.releaseMs),shape=SHAPES[cfg.shape]||SHAPES.linear;
+  ctx.strokeStyle='#2b2f36';ctx.lineWidth=1;ctx.beginPath();ctx.moveTo(pad,pad);ctx.lineTo(pad,h-pad);ctx.lineTo(w-pad,h-pad);ctx.stroke();
+  ctx.strokeStyle='#4c9aff';ctx.lineWidth=2;ctx.beginPath();
+  for(let px=0;px<=w-pad*2;px++){
+    const t=px/(w-pad*2)*total;
+    let v;
+    if(t<cfg.attackMs)v=cfg.from+(cfg.to-cfg.from)*shape(cfg.attackMs?t/cfg.attackMs:1);
+    else if(t<cfg.attackMs+cfg.holdMs)v=cfg.to;
+    else v=cfg.to+(cfg.from-cfg.to)*shape(cfg.releaseMs?(t-cfg.attackMs-cfg.holdMs)/cfg.releaseMs:1);
+    const x=pad+px,y=h-pad-(effectiveValue(selectedIndex,v)/127)*(h-pad*2);
+    px===0?ctx.moveTo(x,y):ctx.lineTo(x,y);
+  }
+  ctx.stroke();
+  $('curveLabel').textContent=`CC ${cfg.outCC} ch ${cfg.outChannel+1} · ${cfg.from}→${cfg.to}${cfg.invert?' inv':''} · ${cfg.minLimit??0}-${cfg.maxLimit??127} · ${cfg.attackMs}/${cfg.holdMs}/${cfg.releaseMs}ms · ${cfg.shape} · ${cfg.mode}`;
+}
+
 function render(){
   ensureSelection();
-  $('bindingCount').textContent=`${config.lanes.length} binding${config.lanes.length===1?'':'s'} · click executes · right-click edits`;
+  $('bindingCount').textContent=`${config.lanes.length}`;
   $('bindingGrid').innerHTML=config.lanes.length?config.lanes.map((cfg,i)=>{
     const s=stateByIndex.get(i),v=s&&s.value!=null?s.value:0;
     const inside=cfg.trigger?cfg.trigger.number:'—';
-    const insideLabel=cfg.trigger?(cfg.trigger.type==='note'?`note ${cfg.trigger.number}`:`CC ${cfg.trigger.number}`):'unlearned';
-    return `<div class="cell ${i===selectedIndex?'selected':''}" data-cell="${i}" title="Click executes. Right-click edits.">
-      <div class="gauge"><div class="ring" id="ring-${i}" style="background:conic-gradient(from 225deg,#6cf ${v/127*270}deg,#333 ${v/127*270}deg 270deg,transparent 270deg)"></div><div class="hole">${inside}</div></div>
+    return `<div class="cell ${i===selectedIndex?'selected':''}" data-cell="${i}" title="Click to trigger · Right-click to edit">
+      <button class="cell-edit" data-edit="${i}" title="Edit binding">⋯</button>
+      <div class="gauge">
+        <svg viewBox="0 0 64 54" aria-hidden="true">
+          <circle class="gauge-track" cx="32" cy="30" r="${GAUGE_R}" transform="rotate(135 32 30)" stroke-dasharray="${GAUGE_ARC.toFixed(1)} ${GAUGE_CIRC.toFixed(1)}"></circle>
+          <circle class="gauge-fill" id="ring-${i}" cx="32" cy="30" r="${GAUGE_R}" transform="rotate(135 32 30)" stroke-dasharray="${gaugeDash(v)}"></circle>
+        </svg>
+        <div class="gauge-num">${inside}</div>
+      </div>
       <div class="name">${cfg.name}</div>
-      <div class="meta">${insideLabel}${cfg.trigger?` ch ${cfg.trigger.channel+1}`:''}<br>→ CC ${cfg.outCC} ch ${cfg.outChannel+1} · <span id="value-${i}">${s&&s.value!=null?v:'-'}</span><br>${cfg.shape} · ${cfg.mode}${cfg.invert?' · inv':''}${cfg.ledEnabled?` · LED ${cfg.inactiveColor??1}→${cfg.activeColor??21}`:''}</div>
-    </div>`;}).join(''):'<div class="empty">0 bindings. Hit Add binding to make the first circle.</div>';
+      <div class="meta">CC ${cfg.outCC} · <span id="value-${i}">${s&&s.value!=null?v:'-'}</span></div>
+    </div>`;}).join(''):'<div class="empty">No bindings. Click <strong>+ Add</strong> to create one.</div>';
+
   document.querySelectorAll('[data-cell]').forEach(cell=>{
     const i=Number(cell.dataset.cell);
-    cell.onclick=()=>{selectedIndex=i;punch(i);render();};
+    cell.onclick=e=>{if(e.target.closest('[data-edit]'))return;selectedIndex=i;punch(i);render();};
     cell.onmouseup=()=>release(i);
-    cell.oncontextmenu=e=>{e.preventDefault();selectedIndex=i;render();$('editor').scrollIntoView({behavior:'smooth',block:'nearest'});const first=$('editor').querySelector('input,select,button');if(first)first.focus();};
+    cell.oncontextmenu=e=>{e.preventDefault();openEditor(i);};
   });
+  document.querySelectorAll('[data-edit]').forEach(btn=>{
+    btn.onclick=e=>{e.stopPropagation();openEditor(Number(btn.dataset.edit));};
+  });
+
   if(selectedIndex<0){
-    $('editor').innerHTML='<h2>No binding selected</h2><p class="muted">Add a binding, click its circle to execute it, right-click the circle to edit it here.</p>';
+    if(editorDialog.open)editorDialog.close();
+    $('editor').innerHTML='';
     drawCurve();
     return;
   }
   const cfg=config.lanes[selectedIndex];
+  $('editorTitle').textContent=cfg.name;
   $('editor').innerHTML=`
-    <h2>Edit ${cfg.name}</h2>
-    <div class="row">
-      <span>Trigger: <strong>${triggerLabel(cfg.trigger)}</strong></span>
-      <button data-editor-action="learn">${learnIndex===selectedIndex?'Listening…':'Learn trigger'}</button>
+    <div class="editor-actions">
+      <span class="trigger-tag">Trigger: <strong>${triggerLabel(cfg.trigger)}</strong></span>
+      <button data-editor-action="learn" class="${learnIndex===selectedIndex?'primary':''}">${learnIndex===selectedIndex?'Listening…':'Learn'}</button>
       <button data-editor-action="test">Test</button>
       <button data-editor-action="duplicate">Duplicate</button>
-      <button data-editor-action="delete">Delete</button>
+      <button data-editor-action="delete" class="danger">Delete</button>
     </div>
-    <div class="grid">
+    <div class="form-grid" style="margin-top:8px">
       <label>Name <input data-key="name" value="${cfg.name}"></label>
-      <label>Output channel <input data-key="outChannelDisplay" type="number" min="1" max="16" value="${cfg.outChannel+1}"></label>
-      <label>Output CC <input data-key="outCC" type="number" min="0" max="127" value="${cfg.outCC}"></label>
+      <label>Out channel <input data-key="outChannelDisplay" type="number" min="1" max="16" value="${cfg.outChannel+1}"></label>
+      <label>Out CC <input data-key="outCC" type="number" min="0" max="127" value="${cfg.outCC}"></label>
+      <label>Mode <select data-key="mode">${['momentary','hold','toggle'].map(s=>`<option ${s===cfg.mode?'selected':''}>${s}</option>`).join('')}</select></label>
       <label>From <input data-key="from" type="number" min="0" max="127" value="${cfg.from}"></label>
       <label>To <input data-key="to" type="number" min="0" max="127" value="${cfg.to}"></label>
-      <label>Min limit <input data-key="minLimit" type="number" min="0" max="127" value="${cfg.minLimit??0}"></label>
-      <label>Max limit <input data-key="maxLimit" type="number" min="0" max="127" value="${cfg.maxLimit??127}"></label>
-      <label>Invert <input data-key="invert" type="checkbox" ${cfg.invert?'checked':''}></label>
+      <label>Curve <select data-key="shape">${Object.keys(SHAPES).map(s=>`<option ${s===cfg.shape?'selected':''}>${s}</option>`).join('')}</select></label>
+      <label class="check"><input data-key="toggleMode" type="checkbox" ${cfg.mode==='toggle'?'checked':''}> Toggle</label>
       <label>Attack ms <input data-key="attackMs" type="number" min="0" max="5000" step="5" value="${cfg.attackMs}"></label>
       <label>Hold ms <input data-key="holdMs" type="number" min="0" max="5000" step="5" value="${cfg.holdMs}"></label>
       <label>Release ms <input data-key="releaseMs" type="number" min="0" max="10000" step="5" value="${cfg.releaseMs}"></label>
-      <label>Curve <select data-key="shape">${Object.keys(SHAPES).map(s=>`<option ${s===cfg.shape?'selected':''}>${s}</option>`).join('')}</select></label>
-      <label>Mode <select data-key="mode">${['momentary','hold','toggle'].map(s=>`<option ${s===cfg.mode?'selected':''}>${s}</option>`).join('')}</select></label>
-      <label>Toggle <input data-key="toggleMode" type="checkbox" ${cfg.mode==='toggle'?'checked':''}></label>
-      <label>MIDI light <input data-key="ledEnabled" type="checkbox" ${cfg.ledEnabled?'checked':''}></label>
-      <label>Inactive colour <select data-key="inactiveColor">${LED_COLORS.map(([v,n])=>`<option value="${v}" ${v===(cfg.inactiveColor??1)?'selected':''}>${n} (${v})</option>`).join('')}</select></label>
-      <label>On colour <select data-key="activeColor">${LED_COLORS.map(([v,n])=>`<option value="${v}" ${v===(cfg.activeColor??21)?'selected':''}>${n} (${v})</option>`).join('')}</select></label>
-      <label>LED mode <select data-key="ledMode"><option value="value" ${(cfg.ledMode||'value')==='value'?'selected':''}>Glow with CC value</option><option value="static" ${cfg.ledMode==='static'?'selected':''}>Inactive / on colours</option></select></label>
-      <label>Glow colour <input data-key="glowColor" type="color" value="${cfg.glowColor||'#00ff66'}"></label>
-      <label>Glow at min % <input data-key="glowMin" type="number" min="0" max="100" value="${cfg.glowMin??4}"></label>
-      <label>Glow at max % <input data-key="glowMax" type="number" min="0" max="100" value="${cfg.glowMax??100}"></label>
-    </div>`;
+    </div>
+    <details class="section-box" style="margin-top:8px">
+      <summary>Limits &amp; Invert</summary>
+      <div class="form-grid">
+        <label>Min limit <input data-key="minLimit" type="number" min="0" max="127" value="${cfg.minLimit??0}"></label>
+        <label>Max limit <input data-key="maxLimit" type="number" min="0" max="127" value="${cfg.maxLimit??127}"></label>
+        <label class="check"><input data-key="invert" type="checkbox" ${cfg.invert?'checked':''}> Invert</label>
+      </div>
+    </details>
+    <details class="section-box" style="margin-top:8px">
+      <summary>MIDI LED Feedback</summary>
+      <div class="form-grid">
+        <label class="check"><input data-key="ledEnabled" type="checkbox" ${cfg.ledEnabled?'checked':''}> MIDI light</label>
+        <label>LED mode <select data-key="ledMode"><option value="value" ${(cfg.ledMode||'value')==='value'?'selected':''}>Glow with CC</option><option value="static" ${cfg.ledMode==='static'?'selected':''}>Inactive / on</option></select></label>
+        <label>Glow colour <input data-key="glowColor" type="color" value="${cfg.glowColor||'#00ff66'}"></label>
+        <label>Glow min % <input data-key="glowMin" type="number" min="0" max="100" value="${cfg.glowMin??4}"></label>
+        <label>Glow max % <input data-key="glowMax" type="number" min="0" max="100" value="${cfg.glowMax??100}"></label>
+        <label>Inactive colour <select data-key="inactiveColor">${LED_COLORS.map(([v,n])=>`<option value="${v}" ${v===(cfg.inactiveColor??1)?'selected':''}>${n} (${v})</option>`).join('')}</select></label>
+        <label>On colour <select data-key="activeColor">${LED_COLORS.map(([v,n])=>`<option value="${v}" ${v===(cfg.activeColor??21)?'selected':''}>${n} (${v})</option>`).join('')}</select></label>
+      </div>
+    </details>`;
+
   $('editor').querySelectorAll('[data-editor-action]').forEach(btn=>{
     btn.onclick=()=>{
       const i=selectedIndex;
@@ -191,6 +568,7 @@ function render(){
     };
     if(btn.dataset.editorAction==='test')btn.onmouseup=()=>release(selectedIndex);
   });
+
   $('editor').querySelectorAll('input,select').forEach(el=>el.onchange=()=>{
     const key=el.dataset.key;
     if(key==='outChannelDisplay')cfg.outChannel=Math.max(0,Math.min(15,Number(el.value)-1||0));
@@ -206,6 +584,7 @@ function render(){
   });
   drawCurve();
 }
+
 function fillPorts(){
   const inputs=access?[...access.inputs.values()]:[],outputs=access?[...access.outputs.values()]:[];
   inputSelect.innerHTML=inputs.map(p=>`<option value="${p.id}">${p.name||p.id}</option>`).join('');
@@ -223,7 +602,8 @@ function bindPorts(){
   ledOutput=access?access.outputs.get(ledOutputSelect.value):null;
   config.inputName=input?input.name||'':'';config.outputName=output?output.name||'':'';config.ledOutputName=ledOutput?ledOutput.name||'':'';saveConfig();
   if(input)input.onmidimessage=onMidi;
-  statusEl.textContent=`Input: ${config.inputName||'none'} · Output: ${config.outputName||'none'} · LED: ${config.ledOutputName||'none'}.${input&&output&&input.name===output.name?' Warning: same input/output port, feedback loop possible.':''}`;
+  midiDot.classList.toggle('ok',!!(input||output));
+  statusEl.textContent=`In: ${config.inputName||'none'} · Out: ${config.outputName||'none'} · LED: ${config.ledOutputName||'none'}${input&&output&&input.name===output.name?' · Warning: same in/out port':''}`;
   repaintLeds();
 }
 function onMidi(event){
@@ -236,11 +616,17 @@ function onMidi(event){
   if(learnIndex!==null&&pressed){config.lanes[learnIndex].trigger={type,channel,number};selectedIndex=learnIndex;statusEl.textContent=`${config.lanes[learnIndex].name} learned ${triggerLabel(config.lanes[learnIndex].trigger)}.`;learnIndex=null;saveConfig();render();sendLed(selectedIndex,false);return;}
   config.lanes.forEach((cfg,i)=>{const t=cfg.trigger;if(!t||t.type!==type||t.channel!==channel||t.number!==number)return;if(pressed)punch(i);if(released)release(i);});
 }
-$('addBinding').onclick=()=>{config.lanes.push(defaultBinding(config.lanes.length));selectedIndex=config.lanes.length-1;saveConfig();render();};
+
+document.addEventListener('click',e=>{
+  document.querySelectorAll('details.menu[open]').forEach(d=>{if(!d.contains(e.target))d.open=false;});
+});
+$('closeEditor').onclick=()=>editorDialog.close();
+editorDialog.addEventListener('click',e=>{if(e.target===editorDialog)editorDialog.close();});
+$('addBinding').onclick=()=>{config.lanes.push(defaultBinding(config.lanes.length));openEditor(config.lanes.length-1);saveConfig();};
 inputSelect.onchange=bindPorts;outputSelect.onchange=bindPorts;ledOutputSelect.onchange=bindPorts;$('repaintLeds').onclick=repaintLeds;
 $('connect').onclick=async()=>{try{if(!navigator.requestMIDIAccess)throw new Error('Web MIDI unavailable in this browser/context.');access=await navigator.requestMIDIAccess({sysex:true});access.onstatechange=fillPorts;fillPorts();}catch(err){statusEl.textContent=`Connection failed: ${err.message}`;}};
-$('exportConfig').onclick=()=>{const blob=new Blob([JSON.stringify(config,null,2)],{type:'application/json'}),a=document.createElement('a');a.href=URL.createObjectURL(blob);a.download='midi-punch-config.json';a.click();URL.revokeObjectURL(a.href);};
-$('importConfig').onchange=async event=>{const file=event.target.files[0];if(!file)return;try{const p=JSON.parse(await file.text());if(!Array.isArray(p.lanes))throw new Error('No lanes array.');config={...config,...p,lanes:p.lanes.map((b,i)=>({...defaultBinding(i),...b}))};selectedIndex=config.lanes.length?0:-1;saveConfig();render();fillPorts();statusEl.textContent=`Imported ${config.lanes.length} binding(s).`;}catch(err){statusEl.textContent=`Import failed: ${err.message}`;}event.target.value='';};
+$('exportConfig').onclick=()=>{const blob=new Blob([JSON.stringify(config,null,2)],{type:'application/json'}),a=document.createElement('a');a.href=URL.createObjectURL(blob);a.download='midi-punch-config.json';a.click();URL.revokeObjectURL(a.href);$('configMenu').open=false;};
+$('importConfig').onchange=async event=>{const file=event.target.files[0];if(!file)return;try{const p=JSON.parse(await file.text());if(!Array.isArray(p.lanes))throw new Error('No lanes array.');config={...config,...p,lanes:p.lanes.map((b,i)=>({...defaultBinding(i),...b}))};selectedIndex=config.lanes.length?0:-1;saveConfig();render();fillPorts();statusEl.textContent=`Imported ${config.lanes.length} binding(s).`;}catch(err){statusEl.textContent=`Import failed: ${err.message}`;}event.target.value='';$('configMenu').open=false;};
 loadConfig();renderPresets();render();
 </script>
 </body>
